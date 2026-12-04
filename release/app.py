@@ -552,7 +552,10 @@ class App:
                 if y:buttons.add(IDS['Up' if y>0 else 'Down'])
             except pg.error:pass
         return buttons
-    def update_title(self):pg.display.set_caption(self.theme['title'])
+    def update_title(self):
+        try:version=(ROOT/'VERSION').read_text(encoding='utf-8').strip()
+        except OSError:version=''
+        pg.display.set_caption(self.theme['title']+(' — v'+version if version else ''))
     def msg(self,s):
         message=str(s);print(message,flush=True)
         # Only confirmed state operations get the in-game toast. Progress,
