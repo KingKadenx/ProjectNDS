@@ -1,6 +1,10 @@
-# Project NDS | 0.1 development prototype
+# Project NDS
 
 A custom, editable Nintendo DS emulator frontend for a university project. The CPU, memory, GPU, audio generation and cartridge emulation are provided by the **melonDS DS libretro core** (Jesse Talavera and the upstream melonDS contributors). This project is not an original implementation of those hardware components. The custom work is the frontend, native core adapter, frame scheduling, display layouts, input mapping, sound buffering, save management and setup.
+
+## Release numbering
+
+Stable releases are displayed as v1.0, v1.1, …, v1.9, v2.0, and so on. The `VERSION` file, GitHub tags and update manifests retain three numeric components (for example, `1.0.0` / `v1.0.0`) for compatibility with existing automatic updaters. Nonzero patch versions, if needed, are displayed in full. Earlier 0.2.x releases remain unchanged.
 
 ## Start on Windows 10/11 x64
 
