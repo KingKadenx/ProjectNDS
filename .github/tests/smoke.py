@@ -137,6 +137,39 @@ with tempfile.TemporaryDirectory() as d:
     assert c.cheats_ready
     c.state_file(4).unlink()
     assert c.latest_state_slot()==10
+# Simulated two-PC cloud folder: offline queue, immutable revisions, ROM
+# and core isolation, timestamp ordering, checksum rejection and local backups.
+import os
+from core import CLOUD_NAME
+with tempfile.TemporaryDirectory() as d:
+    base=Path(d);drive=base/'drive'
+    def fake_core(name,rom='a'*64,build='b'*64):
+        c=Core.__new__(Core);c.root=base/name;c.root.mkdir()
+        c.rom_digest=rom;c.cloud_core_digest=build;c.statepath=c.root/'game.state'
+        return c
+    a=fake_core('pc1');b=fake_core('pc2')
+    def write_state(c,slot,data,stamp):
+        f=c.state_file(slot);f.write_bytes(data);os.utime(f,ns=(stamp,stamp))
+    write_state(a,1,b'old',1000000000);a.queue_cloud_state(1)
+    try:a.sync_cloud(drive)
+    except OSError:pass
+    else:raise AssertionError('Missing Drive folder was treated as connected')
+    drive.mkdir()
+    assert a.sync_cloud(drive)==(1,0)
+    assert b.sync_cloud(drive)==(0,1)
+    assert b.state_file(1).read_bytes()==b'old'
+    write_state(b,1,b'new',2000000000);b.queue_cloud_state(1)
+    assert b.sync_cloud(drive,import_remote=False)==(1,0)
+    assert a.sync_cloud(drive)==(0,1)
+    assert a.state_file(1).read_bytes()==b'new'
+    assert len(list((drive/a.rom_digest/a.cloud_core_digest).glob('*.state.gz')))==2
+    assert any(p.read_bytes()==b'old' for p in (a.root/'cloud_state_backups'/a.rom_digest).glob('*.bak'))
+    bad=drive/a.rom_digest/a.cloud_core_digest/('3000000000-slot1-'+'0'*64+'.state.gz')
+    bad.write_bytes(b'corrupt')
+    assert a.sync_cloud(drive)==(0,0)
+    assert a.state_file(1).read_bytes()==b'new'
+    assert fake_core('other-rom','c'*64).sync_cloud(drive)==(0,0)
+    assert fake_core('other-core',build='d'*64).sync_cloud(drive)==(0,0)
 source=(release/'app.py').read_text(encoding='utf-8')
 # Test startup orchestration without SDL or a real cartridge.
 import ast,time
