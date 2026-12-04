@@ -325,30 +325,60 @@ assert ns_label['button_label'](fake,'Speed')=='Fast forward'
 window_methods=[n for n in app_class.body if isinstance(n,ast.FunctionDef) and n.name in ('remember_window_size','set_fullscreen','toggle_full')]
 from settings import read_config,save_config
 with tempfile.TemporaryDirectory() as d:
-    path=Path(d);size=[(1234,876)];writes=[]
+    path=Path(d);size=[(1234,876)];position=[[-7,0]];moves=[];writes=[]
     def set_mode(request,flags):
         size[0]=(3840,2160) if flags==2 else request
         return object()
     ns_window={'pg':SimpleNamespace(RESIZABLE=1,FULLSCREEN=2,display=SimpleNamespace(get_window_size=lambda:size[0],set_mode=set_mode)),
-        'time':time,'ROOT':path,'save_config':lambda root,cfg:(writes.append(dict(cfg)),save_config(root,cfg))}
+        'time':time,'ROOT':path,'save_config':lambda root,cfg:(writes.append(dict(cfg)),save_config(root,cfg)),
+        'window_position':lambda:list(position[0]),'restore_window_position':lambda p:moves.append(p)}
     exec(compile(ast.Module(body=window_methods,type_ignores=[]),'window-test','exec'),ns_window)
     app=SimpleNamespace(theme=copy.deepcopy(DEFAULTS),full=False,window_save_due=None,settings=None)
     for method in window_methods:setattr(app,method.name,ns_window[method.name].__get__(app))
     app.remember_window_size()
     assert app.window_save_due is not None and not writes
-    app.remember_window_size(flush=True)
-    assert read_config(path)['window_width']==1234 and read_config(path)['window_height']==876
+    position[0]=[0,0];app.remember_window_size(flush=True)
+    assert read_config(path)['window_width']==1234 and read_config(path)['window_position']==[-7,0] and read_config(path)['window_height']==876
+    assert read_config(path)['window_position']==[-7,0]
     app.toggle_full()
     assert app.full and size[0]==(3840,2160) and read_config(path)['start_fullscreen']
     app.remember_window_size(flush=True)
     assert read_config(path)['window_width']==1234
     app.set_fullscreen(False,persist=False)
-    assert size[0]==(1234,876) and read_config(path)['start_fullscreen']
+    assert size[0]==(1234,876) and read_config(path)['start_fullscreen'] and moves[-1]==[-7,0]
+    position[0]=[-7,0]
     app.set_fullscreen(True,persist=False)
     app.toggle_full()
     assert not app.full and size[0]==(1234,876) and not read_config(path)['start_fullscreen']
     size[0]=(1400,950);app.remember_window_size(flush=True)
     assert read_config(path)['window_height']==950
+# Custom layouts persist normalized geometry and reverse the exact rotation
+# for touch input, including non-right-angle rotations and resized windows.
+from settings import validate_custom_layout
+import math
+helpers=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name in ('layout_local','layout_world','layout_fit','layout_encode','layout_uv')]
+ns_layout={}
+exec(compile(ast.Module(body=helpers,type_ignores=[]),'custom-layout-test','exec'),ns_layout)
+area=SimpleNamespace(left=10,top=100,right=1010,bottom=800,w=1000,h=700)
+fit,encode,uv,world=[ns_layout[n] for n in ('layout_fit','layout_encode','layout_uv','layout_world')]
+for angle in (0,30,90,179,270,359):
+    item=[.3,.6,.6,.4,angle]
+    g=fit(item,area);cx,cy,w,h,a=g
+    assert abs(w/h-1.5)<1e-8
+    for u,v in ((.1,.1),(.5,.5),(.85,.75)):
+        dx,dy=world((u-.5)*w,(v-.5)*h,a)
+        actual=uv(g,(cx+dx,cy+dy))
+        assert abs(actual[0]-u)<1e-8 and abs(actual[1]-v)<1e-8
+    assert uv(g,(cx+area.w*2,cy)) is None
+    assert validate_custom_layout([encode(g,area),item]) is not None
+    for x,y in ((-.5,-.5),(.5,-.5),(.5,.5),(-.5,.5)):
+        dx,dy=world(x*w,y*h,a)
+        assert area.left-1e-7<=cx+dx<=area.right+1e-7 and area.top-1e-7<=cy+dy<=area.bottom+1e-7
+assert validate_custom_layout([[.5,.5,.3,.3,0],[.5,.5,float('nan'),.3,0]]) is None
+with tempfile.TemporaryDirectory() as d:
+    path=Path(d);cfg=copy.deepcopy(DEFAULTS);cfg['layout']='custom';cfg['custom_layout']=[[.25,.5,.5,.375,90],[.75,.5,.4,.3,315]]
+    save_config(path,cfg);loaded=read_config(path)
+    assert loaded['layout']=='custom' and loaded['custom_layout']==cfg['custom_layout']
 # Main toolbar is centered row by row and preserves every button when wrapped.
 toolbar=next(n for n in app_class.body if isinstance(n,ast.FunctionDef) and n.name=='toolbar_rows')
 ns_toolbar={}
