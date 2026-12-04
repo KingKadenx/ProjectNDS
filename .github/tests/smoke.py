@@ -12,7 +12,7 @@ release=Path(__file__).resolve().parents[2]/'release'
 sys.path.insert(0,str(release))
 # Settings needs only pygame's key-name lookup for this UI test.
 sys.modules['pygame']=SimpleNamespace(key=SimpleNamespace(key_code=lambda k:k.lower()))
-from settings import DEFAULTS, Settings, section_defaults, RoundedSlider, pad_labels, pad_pressed
+from settings import DEFAULTS, Settings, section_defaults, RoundedSlider, pad_labels, pad_pressed, speed_fraction, speed_from_fraction
 from core import Core, normalize_cheat, validate_cheats
 
 root=tk.Tk()
@@ -114,7 +114,12 @@ try:
         speed_out,begin_speed,finish_speed,_=win.numeric_editors['fast_speed']
         speed_slider=next(w for w in speed_out.master.winfo_children() if isinstance(w,RoundedSlider))
         assert 'speed' not in win.numeric_editors
-        assert speed_slider.hi==50
+        assert speed_slider.hi==50 and speed_slider.log_speed
+        assert not slider.log_speed
+        assert speed_fraction(10)>.58 and speed_fraction(10)<.60
+        assert speed_fraction(2)-speed_fraction(1)>speed_fraction(50)-speed_fraction(49)
+        for value in (1,1.1,2.5,10,25.7,50):assert speed_from_fraction(speed_fraction(value))==value
+        assert speed_from_fraction(-1)==1 and speed_from_fraction(2)==50
         assert speed_slider.step==.1
         speed_slider.choose(2.34)
         assert theme['fast_speed']==2.3 and speed_out.get()=='2.3×'
@@ -132,7 +137,15 @@ try:
         assert theme['window_width']==1537 and out.get()=='1537'
         win.restore_defaults('Display')
         assert theme['window_width']==DEFAULTS['window_width'] and out.get()=='900'
-        win.close();root.update()
+        # A huge core option catalogue must never become one giant native frame.
+        defs={f'opt{i:03}':{'label':f'Option {i:03}','values':['a','b'],'default':'a','info':'Long description '*25} for i in range(100)}
+        app.core=SimpleNamespace(option_defs=defs,options={k:b'a' for k in defs})
+        win.show_page('Core options');win.core_tab();root.update()
+        assert len(win.core_vars)==6
+        win.core_page=16;win.core_tab();root.update();assert len(win.core_vars)==4
+        canvas=win.canvases['Core options'];win.scroll_view(canvas,'scroll',3,'units');win.scroll_view(canvas,'moveto',0)
+        assert canvas.bbox('all')[3]<16000
+        app.core=None;win.close();root.update()
 finally:
     root.destroy()
 
@@ -269,6 +282,14 @@ source=(release/'app.py').read_text(encoding='utf-8')
 import ast,time
 tree=ast.parse(source)
 app_class=next(n for n in tree.body if isinstance(n,ast.ClassDef) and n.name=='App')
+# Fast forward label never changes with speed or toggle state.
+label=next(n for n in app_class.body if isinstance(n,ast.FunctionDef) and n.name=='button_label')
+ns_label={}
+exec(compile(ast.Module(body=[label],type_ignores=[]),'toolbar-label-test','exec'),ns_label)
+fake=SimpleNamespace(paused=False,fast=False,update_busy=False)
+assert ns_label['button_label'](fake,'Speed')=='Fast forward'
+fake.fast=True
+assert ns_label['button_label'](fake,'Speed')=='Fast forward'
 # Main toolbar is centered row by row and preserves every button when wrapped.
 toolbar=next(n for n in app_class.body if isinstance(n,ast.FunctionDef) and n.name=='toolbar_rows')
 ns_toolbar={}
