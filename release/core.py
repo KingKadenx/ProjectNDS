@@ -229,7 +229,7 @@ class GoogleDrive:
         url=reply.get('Location','');parsed=urlsplit(url)
         if parsed.scheme!='https' or parsed.hostname!='www.googleapis.com':raise RuntimeError('Unexpected Google upload endpoint')
         self.request(url,'PUT',data,{'Authorization':'Bearer '+self.access_token(),'Content-Type':'application/gzip','Content-Length':str(len(data))})
-    def sync(self,core,import_remote=True):
+    def sync(self,core,import_remote=True,export_existing=True):
         # Reuse the immutable snapshot logic through an account-isolated local cache.
         from urllib.parse import quote
         user=self.about();account=hashlib.sha256(user['permissionId'].encode()).hexdigest()
@@ -258,7 +258,7 @@ class GoogleDrive:
                         read_cloud_snapshot(dest,digest);break
                     except (OSError,ValueError,EOFError):
                         dest.unlink(missing_ok=True)
-        _,imported=core.sync_cloud(cache,import_remote=import_remote)
+        _,imported=core.sync_cloud(cache,import_remote=import_remote,export_existing=export_existing)
         uploaded=0
         for file in target.iterdir():
             m=CLOUD_NAME.fullmatch(file.name)
@@ -443,11 +443,15 @@ class Core:
         queue=self.root/'cloud_pending'/scope
         queue.mkdir(parents=True,exist_ok=True)
         return target,queue
-    def queue_cloud_state(self,slot):
+    def queue_cloud_state(self,slot,data=None,stamp=None):
         if not getattr(self,'cloud_core_digest',None):self.cloud_core_digest=hashlib.sha256(self.path.read_bytes()).hexdigest()
         queue=self.root/'cloud_pending'/self.rom_digest/self.cloud_core_digest
         queue.mkdir(parents=True,exist_ok=True)
-        name,data=cloud_snapshot(self.state_file(slot),slot)
+        if data is None:name,data=cloud_snapshot(self.state_file(slot),slot)
+        else:
+            if not 0<len(data)<=MAX_STATE:raise ValueError('Invalid state size')
+            name=f'{stamp}-slot{slot}-{hashlib.sha256(data).hexdigest()}.state.gz'
+            data=gzip.compress(data,compresslevel=3,mtime=0)
         target=queue/name
         if not target.exists():cloud_atomic(target,data)
     def sync_cloud(self,folder,export_existing=True,import_remote=True):
@@ -537,12 +541,14 @@ class Core:
             data=path.read_bytes();buf=C.create_string_buffer(data)
             if not self.lib.retro_unserialize(buf,len(data)):raise RuntimeError('State rejected (may be incompatible with this core version)')
             self.cheats_pending=True
-        else:
-            n=self.lib.retro_serialize_size()
-            if not 0<n<=256*1024*1024:raise RuntimeError('Save states unavailable')
-            buf=C.create_string_buffer(n)
-            if not self.lib.retro_serialize(buf,n):raise RuntimeError('State serialization failed')
-            atomic(path,buf.raw)
+        else:atomic(path,self.capture_state())
+    def capture_state(self):
+        # Native serialization must stay on the thread owning the running core.
+        n=self.lib.retro_serialize_size()
+        if not 0<n<=MAX_STATE:raise RuntimeError('Save states unavailable')
+        buf=C.create_string_buffer(n)
+        if not self.lib.retro_serialize(buf,n):raise RuntimeError('State serialization failed')
+        return buf.raw
     def close(self):
         try:
             if self.loaded:
