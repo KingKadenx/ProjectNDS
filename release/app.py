@@ -292,8 +292,10 @@ class App:
             slot=self.slot_hotkeys.get(key)
             if slot is not None and modifier in (self.theme['slot_save_modifier'],self.theme['slot_load_modifier']):
                 if self.core and self.job is None:
-                    self.apply_setting('state_slot',slot)
-                    self.action('Save state' if modifier==self.theme['slot_save_modifier'] else 'Load state')
+                    try:
+                        self.apply_setting('state_slot',slot)
+                        self.action('Save state' if modifier==self.theme['slot_save_modifier'] else 'Load state')
+                    except Exception as e:self.msg(e)
                 return
             # Modified keys must not accidentally trigger Open, Settings, etc.
             return
@@ -306,7 +308,8 @@ class App:
     def apply_setting(self,key,value):
         if key in ('slot_save_modifier','slot_load_modifier'):
             other='slot_load_modifier' if key=='slot_save_modifier' else 'slot_save_modifier'
-            if value==self.theme[other]:raise ValueError('Save and load modifiers must differ.')
+            if value==self.theme[other]:self.theme[other]=self.theme[key]
+        if key=='fast_speed':value=round(max(1.,min(50.,float(value))),1)
         self.theme[key]=value
         if key=='layout':self.layout=value
         if key in ('window_width','window_height') and not self.full:self.screen=pg.display.set_mode((self.theme['window_width'],self.theme['window_height']),pg.RESIZABLE)
