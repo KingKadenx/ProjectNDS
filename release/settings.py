@@ -25,6 +25,54 @@ SECTION_DEFAULTS={
     'Appearance':('title','subtitle','background','panel','accent','text','muted_color'),
     'Core options':('core_options',),
 }
+DS_ACTIONS=tuple(DEFAULTS['keys'])+('Stylus tap',)
+HOTKEY_ACTIONS=('Open','Pause','Reset','Layout','Fullscreen','Speed','Save state','Load state','Settings','Update','Reload UI')
+SLOT_ACTIONS=tuple(f'{action} slot {i}' for action in ('Save','Load') for i in range(1,11))
+BIND_ACTIONS=DS_ACTIONS+HOTKEY_ACTIONS+SLOT_ACTIONS
+MODIFIER_KEYS=('left shift','right shift','left ctrl','right ctrl','left alt','right alt')
+def keyboard_binding(key,modifier=''):
+    return 'key:'+ (modifier+'|' if modifier else '')+key
+def keyboard_parts(binding):
+    if not isinstance(binding,str) or not binding.startswith('key:'):return None
+    value=binding[4:]
+    return tuple(value.split('|',1)) if '|' in value else ('',value)
+def controller_binding(value):
+    return 'pad:'+str(value) if value is not None and value!=-1 else None
+def controller_value(binding):
+    if not isinstance(binding,str) or not binding.startswith('pad:'):return None
+    value=binding[4:]
+    return int(value) if value.isdecimal() and len(value)<=3 else value
+def valid_binding(binding):
+    import re
+    if binding is None:return True
+    parts=keyboard_parts(binding)
+    if parts:
+        mod,key=parts
+        if mod not in ('','Shift','Ctrl','Alt','Shift+Ctrl','Shift+Alt','Ctrl+Alt','Shift+Ctrl+Alt') or not key:return False
+        try:pg.key.key_code(key);return True
+        except (ValueError,TypeError,OverflowError,pg.error):return False
+    value=controller_value(binding)
+    return isinstance(value,int) and 0<=value<=255 or isinstance(value,str) and bool(re.fullmatch(r'(?:a\d+[+-]|h\d+\.[1248]|auto-r3|touchpad-left|touchpad-right|direction-(?:up|down|left|right))',value))
+def legacy_bindings(cfg):
+    result={}
+    for name in DS_ACTIONS:
+        first=keyboard_binding(cfg['keys'][name]) if isinstance(cfg['keys'].get(name),str) else None
+        value=cfg['pad_buttons'].get(name)
+        second=controller_binding(value)
+        if name in ('Up','Down','Left','Right'):second='pad:direction-'+name.lower()
+        result[name]=[first,second]
+        if first is None and second is not None:result[name]=[second,None]
+    for name in HOTKEY_ACTIONS:
+        key=cfg['hotkeys'].get(name);result[name]=[keyboard_binding(key) if isinstance(key,str) else None,None]
+    for action,setting in (('Save','slot_save_modifier'),('Load','slot_load_modifier')):
+        for i in range(1,11):
+            key=cfg['slot_keys'].get(f'Slot {i}')
+            result[f'{action} slot {i}']=[keyboard_binding(key,cfg[setting]) if isinstance(key,str) else None,None]
+    return result
+DEFAULTS['bindings']=legacy_bindings(DEFAULTS)
+# The old dictionaries remain only for migrating pre-1.3 configurations.
+SECTION_DEFAULTS['Controls']+=('bindings',)
+
 def display_version(version):
     # Keep canonical three-part versions for update manifests and tags,
     # but present zero-patch stable releases using the shorter name.
@@ -72,6 +120,12 @@ def read_config(root):
     for key,default in [('slot_save_modifier','Shift'),('slot_load_modifier','Ctrl')]:
         if cfg[key] not in ('Shift','Ctrl','Alt','Shift+Ctrl','Shift+Alt','Ctrl+Alt'):cfg[key]=default
     if cfg['slot_save_modifier']==cfg['slot_load_modifier']:cfg['slot_load_modifier']='Ctrl' if cfg['slot_save_modifier']!='Ctrl' else 'Shift'
+    migrated=legacy_bindings(cfg)
+    stored=raw.get('bindings')
+    if isinstance(stored,dict):
+        for name,pair in stored.items():
+            if name in migrated and isinstance(pair,list) and len(pair)==2 and all(valid_binding(b) for b in pair):migrated[name]=pair[:]
+    cfg['bindings']=migrated
     return cfg
 
 def validate_custom_layout(value):
@@ -441,8 +495,7 @@ class Settings:
         st.configure('Toggle.TCheckbutton',background=p['card'],padding=self.px(3))
         st.map('Toggle.TCheckbutton',background=[('active',p['card'])])
     def show_page(self,title):
-        if title!='Controls':self.cancel_pad_record()
-        if self.capture:self.capture=None;self.refresh_binding_conflicts()
+        self.cancel_pad_record()
         if self.active_page:self.pages[self.active_page].pack_forget()
         self.active_page=title;self.pages[title].pack(fill='both',expand=True)
         self.heading.configure(text=title);self.subheading.configure(text=self.PAGES[title][1])
@@ -604,11 +657,16 @@ class Settings:
         self.row(f,label,box)
     def entry(self,f,label,key):
         box=ttk.Frame(f,style='Card.TFrame');v=tk.StringVar(value=self.app.theme[key]);self.vars.append(v);self.track(key,lambda:v.set(self.app.theme[key]));e=ttk.Entry(box,textvariable=v);e.pack(side='left',fill='x',expand=True);ttk.Button(box,text='Apply',command=lambda:self.changed(key,v.get())).pack(side='right');e.bind('<Return>',lambda e:self.changed(key,v.get()));self.row(f,label,box)
-    def binding(self,f,group,name,value,row,col):
-        ttk.Label(f,text=name,style='Card.TLabel').grid(row=row,column=col,sticky='w',padx=(0,self.px(7)),pady=self.px(3))
-        outline=tk.Frame(f,bg=self.P['card'],borderwidth=0,highlightthickness=0)
-        b=ttk.Button(outline,text=value,style='Key.TButton',width=8);b.pack(padx=self.px(2),pady=self.px(2));b.configure(command=lambda:self.begin_capture(group,name,b));self.binding_widgets[(group,name)]=(outline,b)
-        outline.grid(row=row,column=col+1,sticky='e',padx=(0,self.px(9)),pady=self.px(2))
+    def binding(self,f,name,row):
+        label={'Speed':'Fast forward','Stylus tap':'Stylus tap'}.get(name,name)
+        ttk.Label(f,text=label,style='Card.TLabel').grid(row=row,column=0,sticky='w',padx=(0,self.px(5)),pady=self.px(2))
+        for index in range(2):
+            outline=tk.Frame(f,bg=self.P['card'],borderwidth=0,highlightthickness=0)
+            b=ttk.Button(outline,text='—',style='Key.TButton',width=12);b.pack(fill='x',expand=True,padx=self.px(2),pady=self.px(2))
+            b.configure(command=lambda n=name,i=index:self.begin_capture(n,i))
+            b.bind('<Button-3>',lambda e,n=name,i=index:self.binding_menu(e,n,i))
+            self.binding_widgets[(name,index)]=(outline,b)
+            outline.grid(row=row,column=index+1,sticky='ew',padx=self.px(2),pady=self.px(2))
     def build_page(self,title):
         {'Audio':self.build_audio,'Controls':self.build_controls,'Display':self.build_display,'Emulation':self.build_emulation,'Appearance':self.build_appearance,'Core options':self.core_tab,'Cheats':self.cheat_tab}[title]()
     def build_audio(self):
@@ -616,7 +674,7 @@ class Settings:
         self.scale(f,'Volume (0–100%)','volume',0,1,.01)
         for label,key in [('Mute all sound','muted'),('Mute when unfocused','mute_unfocused'),('Audio during fast-forward','audio_fast')]:self.check(f,label,key)
     def build_controls(self):
-        f=self.section('Controls','Input setup','Choose a binding to assign a different key.')
+        f=self.section('Controls','Input setup','Two interchangeable keyboard/controller bindings for every action.')
         self.check(f,'Enable gamepad (D-pad / stick)','gamepad')
         self.check(f,'Right stick controls touchscreen','pad_stylus')
         self.check(f,'Bluetooth touchpad support (restart)','pad_bluetooth_touchpad')
@@ -624,51 +682,29 @@ class Settings:
         self.scale(f,'Stylus speed (DS pixels/sec)','stylus_speed',60,600,10)
         self.scale(f,'Stylus stick dead zone','stylus_deadzone',.05,.5,.01)
         ttk.Label(f,text='Left stick moves the character. Right stick moves a virtual stylus; R3 (or your mapped Stylus tap button) presses it.',style='CardMuted.TLabel',wraplength=self.px(550)).grid(row=f.grid_size()[1],columnspan=2,sticky='w',pady=self.px(5))
-        group=ttk.Frame(self.tabs['Controls']);group.pack(fill='x');group.columnconfigure(0,weight=3);group.columnconfigure(1,weight=2)
-        left=ttk.Frame(group);right=ttk.Frame(group);left.grid(row=0,column=0,sticky='nsew',padx=(0,self.px(8)));right.grid(row=0,column=1,sticky='nsew')
-        def rearrange(e):
-            narrow=e.width<self.px(780)
-            if getattr(self,'controls_narrow',None)==narrow:return
-            self.controls_narrow=narrow
-            left.grid_configure(row=0,column=0,columnspan=2 if narrow else 1,padx=0 if narrow else (0,self.px(8)))
-            right.grid_configure(row=1 if narrow else 0,column=0 if narrow else 1,columnspan=2 if narrow else 1)
-        group.bind('<Configure>',rearrange)
-        ds=self.card(left,'Nintendo DS bindings','Click any key to rebind it.')
-        ds.columnconfigure(2,weight=1);ds.columnconfigure(3,weight=1)
-        for item in ds.grid_slaves():item.grid_configure(columnspan=4)
-        for i,(name,value) in enumerate(self.app.theme['keys'].items()):
-            self.binding(ds,'keys',name,value,2+i//2,2*(i%2))
-        hot=self.card(right,'Hotkeys','Emulator shortcuts and quick actions.')
-        for i,(name,value) in enumerate(self.app.theme['hotkeys'].items()):self.binding(hot,'hotkeys',name,value,2+i,0)
-        lower=ttk.Frame(self.tabs['Controls']);lower.pack(fill='x');lower.columnconfigure(0,weight=1);lower.columnconfigure(1,weight=1)
-        slot_column=ttk.Frame(lower);pad_column=ttk.Frame(lower)
-        slot_column.grid(row=0,column=0,sticky='nsew',padx=(0,self.px(8)));pad_column.grid(row=0,column=1,sticky='nsew')
-        self.slot_column=slot_column;self.pad_column=pad_column
-        def lower_layout(e):
-            narrow=e.width<self.px(650)
-            if getattr(self,'lower_narrow',None)==narrow:return
-            self.lower_narrow=narrow
-            slot_column.grid_configure(row=0,column=0,columnspan=2 if narrow else 1,padx=0 if narrow else (0,self.px(8)))
-            pad_column.grid_configure(row=1 if narrow else 0,column=0 if narrow else 1,columnspan=2 if narrow else 1)
-        lower.bind('<Configure>',lower_layout)
-        slots=self.card(slot_column,'Save-state slot shortcuts','Edit slot keys and save/load modifiers.')
-        modifiers=('Shift','Ctrl','Alt','Shift+Ctrl','Shift+Alt','Ctrl+Alt')
-        self.choice(slots,'Save modifier','slot_save_modifier',modifiers,width=11);self.choice(slots,'Load modifier','slot_load_modifier',modifiers,width=11)
-        for name,value in self.app.theme['slot_keys'].items():self.binding(slots,'slot_keys',name,value,slots.grid_size()[1],0)
-        self.refresh_binding_conflicts()
-        ttk.Label(self.tabs['Controls'],text='Matching outlines indicate shared keys. All assigned actions run.',style='Muted.TLabel',wraplength=self.px(680)).pack(anchor='w',pady=(0,self.px(12)))
-        f=self.card(pad_column,'Controller mappings','Choose a button or touchpad half, or use Record. A light touch on either half is a separate input from a physical click.')
         self.pad_device_var=tk.StringVar(value='No controller connected')
-        self.pad_device_box=ttk.Combobox(f,textvariable=self.pad_device_var,state='readonly',width=18)
-        self.pad_device_box.grid(row=f.grid_size()[1],column=0,columnspan=2,sticky='ew',pady=self.px(5))
-        self.pad_device_box.bind('<<ComboboxSelected>>',self.select_pad_device)
-        for name,value in self.app.theme['pad_buttons'].items():
-            box=ttk.Frame(f,style='Card.TFrame');v=tk.StringVar(value='');self.vars.append(v)
-            w=ttk.Combobox(box,textvariable=v,state='readonly',width=13);w.pack(side='left',fill='x',expand=True)
-            w.bind('<<ComboboxSelected>>',lambda e,n=name:self.choose_pad(n))
-            button=ttk.Button(box,text='Record',width=6,command=lambda n=name:self.begin_pad_record(n));button.pack(side='right',padx=(self.px(5),0))
-            self.pad_widgets[name]=(v,w,button);self.row(f,name,box)
-        self.track('pad_buttons',self.refresh_pad_labels);self.refresh_pad_devices()
+        self.pad_device_box=ttk.Combobox(f,textvariable=self.pad_device_var,state='readonly',width=25)
+        self.row(f,'Controller to record',self.pad_device_box);self.pad_device_box.bind('<<ComboboxSelected>>',self.select_pad_device)
+        for titles,action_groups in ((('Nintendo DS bindings','Hotkeys'),(DS_ACTIONS,HOTKEY_ACTIONS)),(('Save-state slots','Load-state slots'),(SLOT_ACTIONS[:10],SLOT_ACTIONS[10:]))):
+            group=ttk.Frame(self.tabs['Controls']);group.pack(fill='x');group.columnconfigure(0,weight=1);group.columnconfigure(1,weight=1)
+            left=ttk.Frame(group);right=ttk.Frame(group)
+            left.grid(row=0,column=0,sticky='nsew',padx=(0,self.px(8)));right.grid(row=0,column=1,sticky='nsew')
+            def rearrange(e,g=group,l=left,r=right):
+                narrow=e.width<self.px(740)
+                if getattr(g,'_narrow',None)==narrow:return
+                g._narrow=narrow
+                l.grid_configure(row=0,column=0,columnspan=2 if narrow else 1,padx=0 if narrow else (0,self.px(8)))
+                r.grid_configure(row=1 if narrow else 0,column=0 if narrow else 1,columnspan=2 if narrow else 1)
+            group.bind('<Configure>',rearrange)
+            for parent,title,names in zip((left,right),titles,action_groups):
+                card=self.card(parent,title)
+                for item in card.grid_slaves():item.grid_configure(columnspan=3)
+                for col in (1,2):
+                    card.columnconfigure(col,weight=1)
+                    ttk.Label(card,text='Bind '+str(col),style='CardMuted.TLabel').grid(row=1,column=col,pady=self.px(3))
+                for row,name in enumerate(names,2):self.binding(card,name,row)
+        ttk.Label(self.tabs['Controls'],text='Click either binding and press a key or controller button. Right-click to choose an input or clear it. Matching outlines indicate shared inputs.',style='Muted.TLabel',wraplength=self.px(680)).pack(anchor='w',pady=(0,self.px(12)))
+        self.track('bindings',self.refresh_binding_conflicts);self.refresh_pad_devices()
     def refresh_pad_devices(self):
         if not hasattr(self,'pad_device_box'):return
         info=getattr(self.app,'pad_info',{})
@@ -677,54 +713,57 @@ class Settings:
         if self.pad_device not in info:
             self.cancel_pad_record();self.pad_device=next(iter(info),None)
         self.pad_device_var.set(next((n for n,i in self.pad_device_options.items() if i==self.pad_device),'No controller connected'))
-        self.refresh_pad_labels()
+        self.refresh_binding_conflicts()
     def select_pad_device(self,event=None):
-        self.cancel_pad_record();self.pad_device=self.pad_device_options.get(self.pad_device_var.get());self.refresh_pad_labels()
-    def refresh_pad_labels(self):
+        self.cancel_pad_record();self.pad_device=self.pad_device_options.get(self.pad_device_var.get());self.refresh_binding_conflicts()
+    def pad_choices(self):
         info=getattr(self.app,'pad_info',{}).get(self.pad_device,{})
-        labels={-1:'Disabled',**info.get('labels',{}),'auto-r3':'R3 (automatic)',**TOUCHPAD_BINDINGS}
-        # Preserve existing raw assignments even if the controller is unplugged.
-        for value in self.app.theme['pad_buttons'].values():
-            if value not in labels:labels[value]='Button '+str(value) if isinstance(value,int) else str(value)
-        options={};self.pad_display={}
-        for value,label in labels.items():
-            if label in options:label+=f' ({value})'
-            options[label]=value;self.pad_display[value]=label
-        self.pad_options=options
-        for name,(v,w,button) in self.pad_widgets.items():
-            w.configure(values=tuple(label for label,value in options.items() if value!='auto-r3' or name=='Stylus tap'));v.set(self.pad_display.get(self.app.theme['pad_buttons'][name],'Disabled'))
-            button.configure(state='normal' if info else 'disabled',text='Cancel' if self.pad_capture is not None and self.pad_capture[0]==name else 'Record')
-    def choose_pad(self,name):
-        self.cancel_pad_record();value=self.pad_options.get(self.pad_widgets[name][0].get())
-        if value is not None:
-            try:self.app.apply_binding('pad_buttons',name,value);self.note.set('Controller binding saved: '+name)
-            except Exception as e:self.note.set(str(e))
-        self.refresh_pad_labels()
-    def begin_pad_record(self,name):
-        if self.pad_capture is not None and self.pad_capture[0]==name:self.cancel_pad_record();return
-        self.cancel_pad_record();self.capture=None;self.refresh_binding_conflicts()
-        if self.pad_device is None:return
+        return {**info.get('labels',{}),'auto-r3':'R3 (automatic)',**TOUCHPAD_BINDINGS,**{'direction-'+d:'Stick/D-pad '+d.title() for d in ('up','down','left','right')}}
+    def binding_text(self,binding):
+        if binding is None:return '—'
+        parts=keyboard_parts(binding)
+        if parts:
+            mod,key=parts;key=key.upper() if len(key)==1 or key.startswith('f') and key[1:].isdigit() else key.title()
+            return (mod+'+' if mod else '')+key
+        value=controller_value(binding)
+        return self.pad_choices().get(value,'Button '+str(value) if isinstance(value,int) else str(value))
+    def binding_menu(self,event,name,index):
+        self.cancel_pad_record()
+        menu=tk.Menu(self.win,tearoff=False)
+        menu.add_command(label='Clear binding',command=lambda:self.set_binding(name,index,None))
+        menu.add_command(label='Record input',command=lambda:self.begin_capture(name,index))
+        pad=tk.Menu(menu,tearoff=False)
+        for value,label in self.pad_choices().items():pad.add_command(label=label,command=lambda v=value:self.set_binding(name,index,controller_binding(v)))
+        menu.add_cascade(label='Controller input',menu=pad)
+        try:menu.tk_popup(event.x_root,event.y_root)
+        finally:menu.grab_release()
+        return 'break'
+    def set_binding(self,name,index,value):
+        self.cancel_pad_record()
+        try:self.app.apply_binding('bindings',name,(index,value));self.note.set('Binding saved: '+name)
+        except Exception as e:self.note.set(str(e))
+        self.refresh_binding_conflicts()
+    def begin_capture(self,name,index):
+        self.cancel_pad_record()
         import time
-        active=self.app.pad_active(self.pad_device)
-        self.pad_capture=(name,self.pad_device,active,time.monotonic()+15)
-        self.note.set('Press a controller button for DS '+name+' (Escape cancels).');self.refresh_pad_labels();self.win.focus_force()
+        active=self.app.pad_active(self.pad_device) if self.pad_device is not None else set()
+        self.capture=(name,index,self.binding_widgets[(name,index)][1])
+        # Keep the same recording flag for the runtime's focus/input guards,
+        # even when no physical controller is connected.
+        self.pad_capture=(name,index,self.pad_device,active,time.monotonic()+15)
+        self.refresh_binding_conflicts();self.win.focus_force();self.note.set('Press a key or controller input. Escape cancels.')
     def cancel_pad_record(self):
-        if self.pad_capture is not None:
-            self.pad_capture=None;self.refresh_pad_labels()
+        if self.pad_capture is not None or self.capture is not None:
+            self.pad_capture=None;self.capture=None;self.refresh_binding_conflicts()
     def poll_pad_record(self):
         if self.pad_capture is None:return
         import time
-        name,device,previous,deadline=self.pad_capture
-        if time.monotonic()>deadline:self.cancel_pad_record();self.note.set('Controller recording timed out.');return
-        current=self.app.pad_active(device);pressed=current-previous
-        if not pressed:self.pad_capture=(name,device,current,deadline);return
-        # A physical click can arrive with a contact event. Prefer the half
-        # so touching a side during Record never accidentally binds all clicks.
+        name,index,device,previous,deadline=self.pad_capture
+        if time.monotonic()>deadline:self.cancel_pad_record();self.note.set('Recording timed out.');return
+        current=self.app.pad_active(device) if device is not None else set();pressed=current-previous
+        if not pressed:self.pad_capture=(name,index,device,current,deadline);return
         value=sorted(pressed,key=lambda v:(v not in TOUCHPAD_BINDINGS,not isinstance(v,int),str(v)))[0]
-        self.pad_capture=None
-        try:self.app.apply_binding('pad_buttons',name,value);self.note.set('Controller binding saved: '+name)
-        except Exception as e:self.note.set(str(e))
-        self.refresh_pad_labels()
+        self.set_binding(name,index,controller_binding(value))
     def build_display(self):
         f=self.section('Display','Screen arrangement','Choose a preset or right-click Layout in the game window to edit both screens independently. Custom layout uses its own screen positions and sizes.')
         self.choice(f,'Screen layout','layout',LAYOUTS);self.scale(f,'Screen gap (scaled pixels)','screen_gap',0,80);self.check(f,'Swap top / bottom screens','swap_screens')
@@ -872,41 +911,35 @@ class Settings:
                 win.destroy()
         buttons=ttk.Frame(f);buttons.pack(fill='x');ttk.Button(buttons,text='Cancel',command=win.destroy).pack(side='left');ttk.Button(buttons,text='Apply',style='Accent.TButton',command=apply).pack(side='right');entry.bind('<Return>',lambda e:apply());self.reveal_dialog(win);entry.focus_set()
     def refresh_binding_conflicts(self):
-        # SDL key codes identify aliases of the same physical key as well.
         groups={}
-        for (group,name),(outline,button) in self.binding_widgets.items():
-            key=self.app.theme[group][name];code=pg.key.key_code(key)
-            if group=='slot_keys':code=('slot',code)
-            groups.setdefault(code,[]).append((outline,button,key))
-        duplicates={code for code,items in groups.items() if len(items)>1}
-        palette=('#E34B54','#259E58','#3179D8','#A05BD4','#DB861F','#009AAB','#CF429B','#94752B','#6176AD','#849B27','#C65F3B','#6279C9','#598C86','#985E82')
-        preferred={pg.key.key_code('x'):palette[0],pg.key.key_code('z'):palette[1]}
-        # Keep each active group's color when other overlaps change.
-        self.conflict_colors={code:c for code,c in self.conflict_colors.items() if code in duplicates and code not in preferred and c not in preferred.values()}
-        self.conflict_colors.update({code:c for code,c in preferred.items() if code in duplicates})
+        for (name,index),(outline,button) in self.binding_widgets.items():
+            binding=self.app.theme['bindings'][name][index]
+            parts=keyboard_parts(binding)
+            code=('key',parts[0],pg.key.key_code(parts[1])) if parts else binding
+            groups.setdefault(code,[]).append((outline,button,binding))
+        duplicates={code for code,items in groups.items() if code is not None and len(items)>1}
+        palette=('#E34B54','#259E58','#3179D8','#A05BD4','#DB861F','#009AAB','#CF429B','#94752B','#6176AD','#849B27')
+        self.conflict_colors={code:c for code,c in self.conflict_colors.items() if code in duplicates}
         used=set(self.conflict_colors.values())
         for code in sorted(duplicates,key=str):
             if code not in self.conflict_colors:
-                color=next((c for c in palette if c not in used and c not in preferred.values()),next((c for c in palette if c not in used),palette[len(used)%len(palette)]))
+                color=next((c for c in palette if c not in used),palette[len(used)%len(palette)])
                 self.conflict_colors[code]=color;used.add(color)
-        neutral=self.P['card']
         for code,items in groups.items():
-            for outline,button,key in items:
-                outline.configure(background=self.conflict_colors.get(code,neutral))
-                if not self.capture or button is not self.capture[2]:button.configure(text=key.upper() if len(key)==1 or key.startswith('f') and key[1:].isdigit() else key)
-    def begin_capture(self,group,name,widget):
-        self.cancel_pad_record();self.capture=None;self.refresh_binding_conflicts()
-        self.capture=(group,name,widget);widget.configure(text='Press a key…');self.win.focus_force();self.note.set('Press a new key (Escape cancels).')
+            for outline,button,binding in items:
+                outline.configure(background=self.conflict_colors.get(code,self.P['card']))
+                button.configure(text='Press input…' if self.capture and button is self.capture[2] else self.binding_text(binding))
     def on_key(self,event):
-        if self.pad_capture is not None and event.keysym=='Escape':self.cancel_pad_record();return 'break'
         if not self.capture:return
-        group,name,w=self.capture;self.capture=None
-        if event.keysym!='Escape':
-            special={'Return':'return','KP_Enter':'enter','BackSpace':'backspace','Prior':'page up','Next':'page down','Shift_L':'left shift','Shift_R':'right shift','Control_L':'left ctrl','Control_R':'right ctrl','Alt_L':'left alt','Alt_R':'right alt','space':'space','minus':'-','equal':'=','comma':',','period':'.','slash':'/','semicolon':';','apostrophe':"'",'bracketleft':'[','bracketright':']','backslash':'\\','grave':'`'}
-            key=special.get(event.keysym,event.keysym.lower());
-            try:self.app.apply_binding(group,name,key);self.note.set('Binding applied: '+name)
-            except Exception as e:self.note.set(str(e))
-        self.refresh_binding_conflicts();return 'break'
+        if event.keysym=='Escape':self.cancel_pad_record();return 'break'
+        name,index,_=self.capture
+        special={'Return':'return','KP_Enter':'enter','BackSpace':'backspace','Prior':'page up','Next':'page down','Shift_L':'left shift','Shift_R':'right shift','Control_L':'left ctrl','Control_R':'right ctrl','Alt_L':'left alt','Alt_R':'right alt','space':'space','minus':'-','equal':'=','comma':',','period':'.','slash':'/','semicolon':';','apostrophe':"'",'bracketleft':'[','bracketright':']','backslash':chr(92),'grave':chr(96)}
+        key=special.get(event.keysym,event.keysym.lower())
+        # Hotkey modifiers are captured together with the next non-modifier.
+        if key in MODIFIER_KEYS and name not in DS_ACTIONS:return 'break'
+        mod='+'.join(label for label,mask in (('Shift',1),('Ctrl',4),('Alt',0x20000 if os.name=='nt' else 8)) if getattr(event,'state',0)&mask)
+        if key in MODIFIER_KEYS:mod=''
+        self.set_binding(name,index,keyboard_binding(key,mod));return 'break'
     def core_tab(self):
         if 'Core options' not in self.built_pages:return
         parent=self.tabs['Core options'];[w.destroy() for w in parent.winfo_children()]
