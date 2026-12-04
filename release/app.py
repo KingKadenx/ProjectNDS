@@ -194,6 +194,9 @@ class Audio:
             if len(positions):data=samples[positions.astype(np.intp)].tobytes()
             else:data=b''
         self.buffer.extend(data)
+        self.pump()
+    def pump(self):
+        if not self.enabled or self.silent:return
         n=max(1,self.rate//60)*4
         if len(self.buffer)>=n:
             if not self.channel.get_busy():self.channel.play(pg.mixer.Sound(buffer=bytes(self.buffer[:n])));del self.buffer[:n]
@@ -239,7 +242,7 @@ class App:
         self.clock=pg.time.Clock()
         self.tk=tk.Tk();self.tk.withdraw();self.tk.attributes('-topmost',True)
         self.update_busy=False;self.restart_args=None
-        self.io=ThreadPoolExecutor(max_workers=1,thread_name_prefix='NDS-cloud');self.disk=ThreadPoolExecutor(max_workers=1,thread_name_prefix='NDS-save');self.job=None;self.pending=[];self.ui_cache_key=None;self.text_cache={};self.scaled_cache={};self.render_dirty=True
+        self.io=ThreadPoolExecutor(max_workers=1,thread_name_prefix='NDS-cloud');self.disk=ThreadPoolExecutor(max_workers=1,thread_name_prefix='NDS-save');self.job=None;self.pending=[];self.ui_cache_key=None;self.text_cache={};self.scaled_cache={}
         self.settings=None;self.joys={};pg.joystick.init();self.update_title();self.sync_joysticks()
     def px(self,n):return max(1,round(n*self.ui_factor)) if n>0 else round(n*self.ui_factor)
     def refresh_ui(self):
@@ -702,10 +705,11 @@ class App:
     def run(self):
         self.tk.update_idletasks()
         self.draw()
-        self.focus_on_launch()
+        self.focus_on_launch();next_draw=0.
         while self.running:
             self.tk.update();self.poll_jobs()
-            for e in pg.event.get():
+            events=pg.event.get()
+            for e in events:
                 if not self.running:break
                 if e.type==pg.QUIT:self.running=False
                 elif e.type==pg.DROPFILE:self.load(e.file)
@@ -742,11 +746,20 @@ class App:
                 if len(self.core.messages)>self.last_message_count:self.msg(self.core.messages[-1]);self.last_message_count=len(self.core.messages)
                 if self.core.shutdown:self.paused=True;self.msg('Core requested shutdown')
             else:self.next_frame=time.monotonic()
-            self.draw();self.clock.tick(120)
+            if self.sound:self.sound.pump()
+            now=time.monotonic()
+            if events or now>=next_draw:
+                self.draw();next_draw=now+1/120
+            self.clock.tick(240)
     def close(self):
         try:
             self.disk.shutdown(wait=True);self.io.shutdown(wait=True)
-            if self.job is not None:self.poll_jobs()
+            if self.job is not None:
+                future,done=self.job;self.job=None
+                try:
+                    result=future.result()
+                    if isinstance(result,tuple) and isinstance(result[0],Core):result[0].close()
+                except Exception:pass
             if self.core:self.core.close()
         finally:
             if self.sound:self.sound.clear()
