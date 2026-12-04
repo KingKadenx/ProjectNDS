@@ -25,6 +25,13 @@ SECTION_DEFAULTS={
     'Appearance':('title','subtitle','background','panel','accent','text','muted_color'),
     'Core options':('core_options',),
 }
+def display_version(version):
+    # Keep canonical three-part versions for update manifests and tags,
+    # but present zero-patch stable releases using the shorter name.
+    import re
+    if re.fullmatch(r'[1-9][0-9]*\.[0-9]+\.0',version):return version.rsplit('.',1)[0]
+    return version
+
 def section_defaults(section):
     return {key:copy.deepcopy(DEFAULTS[key]) for key in SECTION_DEFAULTS[section]}
 
@@ -289,7 +296,7 @@ class Settings:
             b=SidebarItem(sidebar,title,icon,lambda t=title:self.show_page(t),self.px,self.P);b.pack(fill='x',pady=self.px(2));self.nav[title]=b
         try:version=(Path(__file__).resolve().parent/'VERSION').read_text().strip()
         except OSError:version=''
-        ttk.Label(sidebar,text='Project NDS  '+version,style='SidebarMuted.TLabel').pack(side='bottom',anchor='w',pady=self.px(9))
+        ttk.Label(sidebar,text='Project NDS  '+display_version(version),style='SidebarMuted.TLabel').pack(side='bottom',anchor='w',pady=self.px(9))
         main=ttk.Frame(self.win,padding=self.px(20));main.pack(side='left',fill='both',expand=True)
         header=ttk.Frame(main);header.pack(fill='x')
         self.heading=ttk.Label(header,style='Heading.TLabel');self.heading.pack(side='left')
