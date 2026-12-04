@@ -163,7 +163,7 @@ import pygame as pg
 import numpy as np
 from core import Core,GoogleDrive,atomic
 from concurrent.futures import ThreadPoolExecutor
-from settings import Settings,read_config,save_config,core_locked,LAYOUTS,section_defaults,speed_fraction,speed_from_fraction,pad_labels,pad_pressed,validate_custom_layout,display_version,pad_stick,pad_semantic_binding,pad_stylus_pressed,PadContacts,TOUCHPAD_BINDINGS
+from settings import Settings,read_config,save_config,core_locked,LAYOUTS,section_defaults,speed_fraction,speed_from_fraction,pad_labels,pad_pressed,validate_custom_layout,display_version,pad_stick,pad_semantic_binding,pad_stylus_pressed,PadContacts,TOUCHPAD_BINDINGS,DS_ACTIONS,HOTKEY_ACTIONS,SLOT_ACTIONS,keyboard_parts,controller_value,valid_binding
 ROOT=Path(__file__).resolve().parent
 IDS={'B':0,'Y':1,'Select':2,'Start':3,'Up':4,'Down':5,'Left':6,'Right':7,'A':8,'X':9,'L':10,'R':11}
 
@@ -442,45 +442,52 @@ class App:
     def read_theme(self):
         self.theme=read_config(ROOT);self.rebind()
     def rebind(self):
-        # Each physical key can map to several DS buttons and shortcuts.
-        self.keymap={};self.hotkeys={}
-        for name,key in self.theme['keys'].items():
-            if name in IDS:self.keymap.setdefault(pg.key.key_code(key),set()).add(IDS[name])
-        for name,key in self.theme['hotkeys'].items():
-            self.hotkeys.setdefault(pg.key.key_code(key),[]).append(name)
-        self.slot_hotkeys={pg.key.key_code(key):int(name.split()[-1]) for name,key in self.theme['slot_keys'].items()}
-    def apply_binding(self,group,name,key):
-        if group!='pad_buttons':pg.key.key_code(key)  # validate before changing config
-        else:
-            import re
-            if not (isinstance(key,int) and -1<=key<=255 or isinstance(key,str) and re.fullmatch(r'(?:a\d+[+-]|h\d+\.[1248])',key) or name=='Stylus tap' and key=='auto-r3' or isinstance(key,str) and key in TOUCHPAD_BINDINGS):raise ValueError('Invalid controller input.')
-        if group=='slot_keys':
-            if key in ('left shift','right shift','left ctrl','right ctrl','left alt','right alt'):raise ValueError('Choose a non-modifier key for the slot.')
-            if any(n!=name and pg.key.key_code(k)==pg.key.key_code(key) for n,k in self.theme[group].items()):raise ValueError('That key is already assigned to another save slot.')
-        self.theme[group][name]=key;self.rebind();save_config(ROOT,self.theme)
-    def dispatch_hotkeys(self,key,mod=0):
-        modifier='+'.join(name for name,mask in (('Shift',pg.KMOD_SHIFT),('Ctrl',pg.KMOD_CTRL),('Alt',pg.KMOD_ALT)) if mod&mask)
-        if modifier:
-            slot=self.slot_hotkeys.get(key)
-            if slot is not None and modifier in (self.theme['slot_save_modifier'],self.theme['slot_load_modifier']):
+        self.keymap={};self.hotkeys={};self.pad_map={};self.stylus_keys=[]
+        for name,pair in self.theme['bindings'].items():
+            for binding in pair:
+                parts=keyboard_parts(binding)
+                if parts:
+                    mod,key=parts;code=pg.key.key_code(key)
+                    if name in IDS:self.keymap.setdefault((mod,code),set()).add(IDS[name])
+                    elif name=='Stylus tap':self.stylus_keys.append((mod,code))
+                    else:self.hotkeys.setdefault((mod,code),set()).add(name)
+                else:
+                    value=controller_value(binding)
+                    if value is not None:self.pad_map.setdefault(name,set()).add(value)
+        self.hotkey_down=None
+    def apply_binding(self,group,name,value):
+        if group!='bindings' or name not in self.theme['bindings']:raise ValueError('Unknown binding.')
+        index,binding=value
+        if index not in (0,1) or not valid_binding(binding):raise ValueError('Invalid input.')
+        self.theme['bindings'][name][index]=binding
+        self.rebind();save_config(ROOT,self.theme)
+    def current_modifier(self,mod):
+        return '+'.join(name for name,mask in (('Shift',pg.KMOD_SHIFT),('Ctrl',pg.KMOD_CTRL),('Alt',pg.KMOD_ALT)) if mod&mask)
+    def run_bound_actions(self,actions):
+        # Deterministic save-before-load ordering for intentionally shared keys.
+        for name in sorted(actions,key=lambda n:(0 if n.startswith('Save') else 2 if n.startswith('Load') else 1,n)):
+            if name in SLOT_ACTIONS:
                 if self.core and self.job is None:
                     try:
-                        self.apply_setting('state_slot',slot)
-                        self.action('Save state' if modifier==self.theme['slot_save_modifier'] else 'Load state')
+                        self.apply_setting('state_slot',int(name.rsplit(' ',1)[1]))
+                        self.action('Save state' if name.startswith('Save') else 'Load state')
                     except Exception as e:self.msg(e)
-                return
-            # Modified keys must not accidentally trigger Open, Settings, etc.
-            return
-        # Snapshot the list: a shortcut may reload the configuration.
-        # Save runs before Load when both share a key, explicitly and predictably.
-        actions=list(self.hotkeys.get(key,()))
-        if 'Save state' in actions and 'Load state' in actions:
-            actions.remove('Save state');actions.insert(actions.index('Load state'),'Save state')
-        for name in actions:self.action(name)
+            else:self.action(name)
+    def poll_bound_hotkeys(self):
+        # Edge detection runs even when paused. Seed held inputs after rebinding
+        # or focus changes, so closing Settings cannot fire a captured shortcut.
+        if not pg.key.get_focused() or self.settings or self.layout_edit or self.speed_popup:
+            self.hotkey_down=None;return
+        keys=pg.key.get_pressed();mod=self.current_modifier(pg.key.get_mods())
+        active=set()
+        for (modifier,key),actions in self.hotkeys.items():
+            if modifier==mod and keys[key]:active.update(actions)
+        if self.theme['gamepad']:
+            for name in HOTKEY_ACTIONS+SLOT_ACTIONS:
+                if self.pad_action_pressed(name):active.add(name)
+        previous=self.hotkey_down;self.hotkey_down=active
+        if previous is not None:self.run_bound_actions(active-previous)
     def apply_setting(self,key,value):
-        if key in ('slot_save_modifier','slot_load_modifier'):
-            other='slot_load_modifier' if key=='slot_save_modifier' else 'slot_save_modifier'
-            if value==self.theme[other]:self.theme[other]=self.theme[key]
         if key=='fast_speed':value=round(max(1.,min(50.,float(value))),1)
         self.theme[key]=value
         if key=='layout':
@@ -579,29 +586,48 @@ class App:
             self.pad_contacts.event(device,getattr(event,'touch_id',getattr(event,'touchpad',0)),getattr(event,'finger_id',getattr(event,'finger',0)),getattr(event,'x',-1.),kind,time.monotonic())
         return True
     def pad_binding_pressed(self,device,joy,binding):
-        if isinstance(binding,str) and binding in TOUCHPAD_BINDINGS:return binding in self.pad_contacts.active(device,time.monotonic())
+        mapping=self.pad_info.get(device,{}).get('mapping',{})
+        if isinstance(binding,str):
+            if binding in TOUCHPAD_BINDINGS:return binding in self.pad_contacts.active(device,time.monotonic())
+            if binding=='auto-r3':return pad_stylus_pressed(joy,mapping,binding)
+            if binding.startswith('direction-'):
+                direction=binding[10:];ax,ay=pad_stick(joy,mapping,'left')
+                hx,hy=joy.get_hat(0) if joy.get_numhats() else (0,0)
+                left={'up':ay<-.5 or hy>0,'down':ay>.5 or hy<0,'left':ax<-.5 or hx<0,'right':ax>.5 or hx>0}
+                return left.get(direction,False) or pad_pressed(joy,pad_semantic_binding(mapping.get('dp'+direction)))
         return pad_pressed(joy,binding)
     def pad_active(self,device):
         joy=self.joys.get(device)
         if joy is None:return set()
-        try:return {value for value in self.pad_info[device]['labels'] if pad_pressed(joy,value)}|self.pad_contacts.active(device,time.monotonic())
+        try:
+            labels=self.pad_info[device]['labels']
+            values=set(labels)
+            # Record actual mapped stick directions and hats, not idle trigger axes.
+            mapping=self.pad_info[device].get('mapping',{})
+            import re
+            for semantic in ('leftx','lefty','rightx','righty'):
+                raw=mapping.get(semantic)
+                m=re.fullmatch(r'a(\d+)~?',raw) if isinstance(raw,str) else None
+                if m:values.update(('a'+m[1]+'+','a'+m[1]+'-'))
+            if not mapping and joy.get_numaxes()==4:
+                for i in range(4):values.update((f'a{i}+',f'a{i}-'))
+            for i in range(joy.get_numhats()):
+                values.update(f'h{i}.{bit}' for bit in (1,2,4,8))
+            return {value for value in values if pad_pressed(joy,value)}|self.pad_contacts.active(device,time.monotonic())
         except (pg.error,KeyError):return set()
-    def controller_input(self):
-        buttons=set()
-        if not self.theme['gamepad'] or self.settings and self.settings.pad_capture is not None:return buttons
-        for device,j in self.joys.items():
+    def pad_action_pressed(self,name,device=None):
+        if not self.theme['gamepad']:return False
+        bindings=self.pad_map.get(name,())
+        if not bindings:return False
+        for i,j in self.joys.items():
+            if device is not None and device!=i:continue
             try:
-                mapping=self.pad_info.get(device,{}).get('mapping',{})
-                for name,i in self.theme['pad_buttons'].items():
-                    if name in IDS and self.pad_binding_pressed(device,j,i):buttons.add(IDS[name])
-                x,y=j.get_hat(0) if j.get_numhats() else (0,0)
-                ax,ay=pad_stick(j,mapping,'left');x=x or (1 if ax>.5 else -1 if ax<-.5 else 0);y=y or (-1 if ay>.5 else 1 if ay<-.5 else 0)
-                for name,semantic in (('Up','dpup'),('Down','dpdown'),('Left','dpleft'),('Right','dpright')):
-                    if pad_pressed(j,pad_semantic_binding(mapping.get(semantic))):buttons.add(IDS[name])
-                if x:buttons.add(IDS['Right' if x>0 else 'Left'])
-                if y:buttons.add(IDS['Up' if y>0 else 'Down'])
+                if any(self.pad_binding_pressed(i,j,b) for b in bindings):return True
             except pg.error:pass
-        return buttons
+        return False
+    def controller_input(self):
+        if not self.theme['gamepad'] or self.settings and self.settings.pad_capture is not None:return set()
+        return {IDS[name] for name in DS_ACTIONS if name in IDS and self.pad_action_pressed(name)}
     def stylus_geometry(self):
         if self.layout_edit:return None
         if self.layout=='custom' and len(self.custom_geometry)==2:return self.custom_geometry[1]
@@ -624,16 +650,19 @@ class App:
             try:
                 x,y=pad_stick(joy,mapping,'right')
                 velocity=stylus_velocity(x,y,self.theme['stylus_deadzone'])
-                binding=self.theme['pad_buttons'].get('Stylus tap','auto-r3')
-                pressed=self.pad_binding_pressed(device,joy,binding) if isinstance(binding,str) and binding in TOUCHPAD_BINDINGS else pad_stylus_pressed(joy,mapping,binding)
+                pressed=self.pad_action_pressed('Stylus tap',device)
             except pg.error:continue
             if pressed or velocity!=(0.,0.):
                 selected=(device,velocity,pressed);break
+        keys=pg.key.get_pressed();mod=self.current_modifier(pg.key.get_mods())
+        key_pressed=any(m==mod and keys[k] for m,k in self.stylus_keys)
+        if selected is None and key_pressed and self.joys:
+            device=self.stylus_device if self.stylus_device in self.joys else next(iter(self.joys));selected=(device,(0.,0.),True)
         if selected is None:
             self.stylus_down=False
             if self.paused:self.stylus_pending=False
             return
-        device,velocity,pressed=selected
+        device,velocity,pressed=selected;pressed=pressed or key_pressed
         if device!=self.stylus_device:self.stylus_down=False;self.stylus_pending=False
         self.stylus_device=device;self.stylus_visible=True
         self.stylus_position=stylus_move(self.stylus_position,velocity,self.theme['stylus_speed'],dt,geometry[4])
@@ -1353,8 +1382,6 @@ class App:
                 elif self.speed_event(e):continue
                 elif e.type in (pg.VIDEORESIZE,pg.WINDOWRESIZED,pg.WINDOWSIZECHANGED,pg.WINDOWMOVED):self.remember_window_size()
                 elif e.type==pg.DROPFILE:self.load(e.file)
-                elif e.type==pg.KEYDOWN:
-                    self.dispatch_hotkeys(e.key,e.mod)
                 elif e.type==pg.WINDOWFOCUSLOST:
                     self.pad_contacts.clear()
                     if self.sound and self.theme['mute_unfocused']:self.sound.set_silent(True)
@@ -1374,6 +1401,7 @@ class App:
             if not self.running:break
             if self.window_save_due is not None and time.monotonic()>=self.window_save_due:self.remember_window_size()
             if self.settings:self.settings.poll_pad_record()
+            self.poll_bound_hotkeys()
             self.update_stylus()
             self.sync_audio()
             if self.core and not self.paused and not self.restoring and not (self.theme['pause_unfocused'] and not pg.key.get_focused()):
@@ -1381,7 +1409,7 @@ class App:
                 if now-self.next_frame>.15:self.next_frame=now
                 steps=0
                 while time.monotonic()>=self.next_frame and steps<max(4,int(self.multiplier())+1) and (steps==0 or time.monotonic()-now<.008):
-                    keys=pg.key.get_pressed();focused=pg.key.get_focused();self.core.buttons={v for k,values in self.keymap.items() if focused and not self.speed_popup and not self.layout_edit and keys[k] for v in values}
+                    keys=pg.key.get_pressed();focused=pg.key.get_focused();mod=self.current_modifier(pg.key.get_mods());self.core.buttons={v for (m,k),values in self.keymap.items() if focused and not self.speed_popup and not self.layout_edit and (not m or m==mod) and keys[k] for v in values}
                     if focused and not self.layout_edit and not self.speed_popup:self.core.buttons.update(self.controller_input())
                     # libretro pointer coordinates span the whole stacked core framebuffer, not just the bottom screen.
                     r=self.touch_rect;mx,my=pg.mouse.get_pos();down=pg.mouse.get_pressed()[0] and focused and not self.speed_popup and not self.speed_mouse_block and not self.layout_edit and not self.layout_mouse_block
