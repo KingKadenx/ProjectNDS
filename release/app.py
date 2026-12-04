@@ -74,6 +74,15 @@ def _install_update(root,version,manifest,fetch):
 def _ensure_update_lock(root):
     global _startup_lock
     if _startup_lock is not None and not _startup_lock.closed:return True
+    # Upgrade from an older startup wrapper which used runpy without passing
+    # its already-held lock into the new module.
+    if os.environ.get('PROJECTNDS_STARTUP_CHECKED')=='1':
+        frame=sys._getframe(1)
+        while frame is not None:
+            scope=frame.f_globals;candidate=scope.get('_startup_lock')
+            if scope is not globals() and scope.get('__file__')==str(root/'app.py') and candidate is not None and not getattr(candidate,'closed',True):
+                _startup_lock=candidate;return True
+            frame=frame.f_back
     lock=open(root/'.startup-update.lock','a+b')
     try:
         if os.name=='nt':
@@ -416,8 +425,8 @@ class App:
                 self.msg('Already up to date.');return
             installed=True
             self.restart_args=args
-            self.msg('Updated to v'+available[0]+'; restarting…');self.draw()
             self.running=False
+            self.msg('Updated to v'+available[0]+'; restarting…');self.draw()
         except Exception as exc:
             self.msg('Update failed: '+str(exc))
         finally:
@@ -435,7 +444,8 @@ class App:
         if not self.load(path):return
         try:
             self.core.resume_state(checkpoint=token)
-            self.core.update_checkpoint(token).unlink(missing_ok=True)
+            try:self.core.update_checkpoint(token).unlink(missing_ok=True)
+            except OSError:pass
             self.paused=paused=='1';self.fast=fast=='1'
             if full=='1' and not self.full:self.toggle_full()
             self.next_frame=time.monotonic();self.sync_audio()
@@ -595,6 +605,7 @@ class App:
         while self.running:
             self.tk.update()
             for e in pg.event.get():
+                if not self.running:break
                 if e.type==pg.QUIT:self.running=False
                 elif e.type==pg.DROPFILE:self.load(e.file)
                 elif e.type==pg.KEYDOWN:
