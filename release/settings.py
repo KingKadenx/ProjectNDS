@@ -177,7 +177,7 @@ class SidebarItem(tk.Canvas):
             polygon(2,5,7,10,10,8,13,2,15,9,19,10,22,13,19,16,14,18,11,21,10,17,7,15,2,20,4,13)
             oval(17,11,18.5,12.5,color);line(15,13,14,16)
         self.create_text(p(48),h/2,anchor='w',text=self.title,fill=color,font=('Segoe UI',10,'bold' if self.selected else 'normal'),tags='label')
-        if self.focus_get() is self:
+        if self.focus_get() is self and not self.selected:
             self.create_line(p(5),h-p(4),w-p(5),h-p(4),fill=palette['muted'],width=p(1),dash=(p(2),p(2)),tags='focus')
 
 class Settings:
