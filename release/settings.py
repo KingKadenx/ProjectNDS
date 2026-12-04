@@ -9,7 +9,7 @@ from core import normalize_cheat
 DEFAULTS={
  'volume':.7,'muted':False,'mute_unfocused':True,'pause_unfocused':False,
  'speed':1.,'fast_speed':2.,'audio_fast':False,'screen_gap':8,'screen_filter':'nearest',
- 'layout':'vertical','swap_screens':False,'integer_scale':False,'show_status':True,'ui_scale':'Auto','hidpi_initialized':False,'auto_update':True,
+ 'layout':'vertical','swap_screens':False,'integer_scale':False,'show_status':True,'ui_scale':'Auto','hidpi_initialized':False,'auto_update':True,'reopen_last_rom':True,'resume_last_state':True,'last_rom':'',
  'window_width':900,'window_height':800,'state_slot':1,'gamepad':True,
  'pad_buttons':{'A':0,'B':1,'X':2,'Y':3,'L':4,'R':5,'Select':6,'Start':7},
  'hotkeys':{'Open':'f1','Pause':'tab','Save state':'f5','Load state':'f8','Fullscreen':'f11','Reload UI':'f12','Layout':'f6','Speed':'f7','Settings':'f2'},
@@ -20,7 +20,7 @@ SECTION_DEFAULTS={
     'Audio':('volume','muted','mute_unfocused','audio_fast'),
     'Controls':('keys','hotkeys','pad_buttons','gamepad'),
     'Display':('layout','swap_screens','screen_gap','screen_filter','integer_scale','show_status','ui_scale','window_width','window_height'),
-    'Emulation':('speed','fast_speed','pause_unfocused','state_slot','auto_update'),
+    'Emulation':('speed','fast_speed','pause_unfocused','state_slot','auto_update','reopen_last_rom','resume_last_state'),
     'Appearance':('title','subtitle','background','panel','accent','text','muted_color'),
     'Core options':('core_options',),
 }
@@ -460,6 +460,8 @@ class Settings:
         self.scale(f,'Normal speed multiplier','speed',.25,4,.25);self.scale(f,'Fast-forward multiplier','fast_speed',1,8,.5);self.check(f,'Pause when game loses focus','pause_unfocused')
         f=self.section('Emulation','Save states and game')
         self.scale(f,'Save state slot','state_slot',1,10);self.row(f,'Game',ttk.Button(f,text='Reload ROM (save in game first)',command=self.reload_rom))
+        f=self.section('Emulation','Resume on startup','Reopen the last successfully loaded game and restore its newest existing save state across all ten slots. No new state is created automatically.')
+        self.check(f,'Reopen last ROM on launch','reopen_last_rom');self.check(f,'Load most recent save state','resume_last_state')
         f=self.section('Emulation','Automatic updates','Check the official project repository at startup. Offline launches still work.')
         self.check(f,'Update automatically on launch','auto_update')
         f=self.section('Appearance','Application identity')
