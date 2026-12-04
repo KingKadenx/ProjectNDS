@@ -1,6 +1,21 @@
 """Project NDS: editable Pygame frontend for a libretro Nintendo DS core."""
-import json, sys, time, traceback
+import json, os, sys, time, traceback
 from pathlib import Path
+
+# Request real device pixels before SDL or Tk create any windows.
+if sys.platform == 'win32':
+    os.environ.setdefault('SDL_WINDOWS_DPI_AWARENESS', 'permonitorv2')
+    try:
+        import ctypes
+        user32=ctypes.windll.user32
+        user32.SetProcessDpiAwarenessContext.argtypes=[ctypes.c_void_p]
+        if not user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):
+            try:ctypes.windll.shcore.SetProcessDpiAwareness(2)
+            except Exception:pass
+    except Exception:
+        try:ctypes.windll.user32.SetProcessDPIAware()
+        except Exception:pass
+
 import tkinter as tk
 from tkinter import filedialog
 import pygame as pg
@@ -48,11 +63,44 @@ class Audio:
 
 class App:
     def __init__(self):
-        pg.display.init();pg.font.init();self.read_theme();self.screen=pg.display.set_mode((self.theme['window_width'],self.theme['window_height']),pg.RESIZABLE)
+        pg.display.init();pg.font.init();self.read_theme()
+        desktops=pg.display.get_desktop_sizes();dw,dh=desktops[0] if desktops else (1920,1080)
+        if not self.theme.get('hidpi_initialized'):
+            # Migrate only the old default window size, never a custom size.
+            if (self.theme['window_width'],self.theme['window_height'])==(900,800) and dh>=1800:
+                factor=min(2.0,dh/1080)
+                self.theme['window_width']=min(round(900*factor),dw-100)
+                self.theme['window_height']=min(round(800*factor),dh-120)
+            self.theme['hidpi_initialized']=True
+            save_config(ROOT,self.theme)
+        self.screen=pg.display.set_mode((self.theme['window_width'],self.theme['window_height']),pg.RESIZABLE)
+        self.ui_factor=0;self.refresh_ui()
         self.core=None;self.sound=None;self.rom=None;self.paused=False;self.fast=False;self.running=True;self.full=False;self.layout=self.theme['layout'];self.frame=None;self.rects=[];self.touch_rect=None;self.next_frame=0.;self.notice='Open an .nds ROM to begin';self.notice_until=0;self.last_frame_obj=None;self.last_message_count=0
-        self.clock=pg.time.Clock();self.font=pg.font.SysFont('Segoe UI',17);self.small=pg.font.SysFont('Segoe UI',14);self.large=pg.font.SysFont('Segoe UI',26,bold=True)
+        self.clock=pg.time.Clock()
         self.tk=tk.Tk();self.tk.withdraw();self.tk.attributes('-topmost',True)
         self.settings=None;self.joys={};pg.joystick.init();self.update_title();self.sync_joysticks()
+    def px(self,n):return max(1,round(n*self.ui_factor)) if n>0 else round(n*self.ui_factor)
+    def refresh_ui(self):
+        W,H=self.screen.get_size();mode=self.theme.get('ui_scale','Auto')
+        if mode=='Auto':
+            try:
+                idx=pg.display.get_window_display_index() if hasattr(pg.display,'get_window_display_index') else 0
+                dh=pg.display.get_desktop_sizes()[idx][1]
+            except Exception:dh=H
+            dpi=96
+            if sys.platform=='win32':
+                try:dpi=ctypes.windll.user32.GetDpiForWindow(ctypes.c_void_p(pg.display.get_wm_info()['window'])) or 96
+                except Exception:pass
+            # Auto uses the display resolution / OS scale, but fits smaller windows.
+            target=max(1.,dh/1080,dpi/96)
+            factor=max(.75,min(3.,target,W/700,H/600))
+        else:
+            try:factor=max(.75,min(3.,float(mode.rstrip('%'))/100))
+            except (ValueError,AttributeError):factor=1.
+        factor=round(factor*8)/8
+        if factor!=self.ui_factor:
+            self.ui_factor=factor
+            self.font=pg.font.SysFont('Segoe UI',self.px(17));self.small=pg.font.SysFont('Segoe UI',self.px(14));self.large=pg.font.SysFont('Segoe UI',self.px(26),bold=True)
     def read_theme(self):
         self.theme=read_config(ROOT);self.rebind()
     def rebind(self):
@@ -71,6 +119,7 @@ class App:
         if key=='volume' and self.sound:self.sound.set_volume(value)
         if key in ('speed','fast_speed'):self.next_frame=time.monotonic()
         if key=='title':self.update_title()
+        if key=='ui_scale':self.refresh_ui()
         if key in ('muted','mute_unfocused','audio_fast'):self.sync_audio()
         save_config(ROOT,self.theme)
     def apply_core_option(self,key,value):
@@ -147,17 +196,19 @@ class App:
         self.screen.blit((font or self.font).render(str(text),True,self.theme[color]),pos)
     def button(self,name,x,y):
         label={'Pause':'Resume' if self.paused else 'Pause','Speed':f'{self.multiplier():g}× speed'}.get(name,name)
-        w=self.small.size(label)[0]+22;r=pg.Rect(x,y,w,31);pg.draw.rect(self.screen,self.theme['panel'],r,border_radius=6)
-        if r.collidepoint(pg.mouse.get_pos()):pg.draw.rect(self.screen,self.theme['accent'],r,1,border_radius=6)
-        self.text(label,(x+11,y+7),self.small);self.rects.append((r,name));return w
+        p=self.px;w=self.small.size(label)[0]+p(22);r=pg.Rect(x,y,w,p(31));pg.draw.rect(self.screen,self.theme['panel'],r,border_radius=p(6))
+        if r.collidepoint(pg.mouse.get_pos()):pg.draw.rect(self.screen,self.theme['accent'],r,p(1),border_radius=p(6))
+        self.text(label,(x+p(11),y+(r.h-self.small.get_height())//2),self.small);self.rects.append((r,name));return w
     def draw(self):
+        self.refresh_ui();p=self.px
         W,H=self.screen.get_size();self.screen.fill(self.theme['background']);self.rects=[];self.touch_rect=None
-        self.text(self.theme['title'],(18,12),self.large);self.text(self.theme['subtitle'],(18,44),self.small,'muted_color')
-        x,y=18,70
+        self.text(self.theme['title'],(p(18),p(12)),self.large);self.text(self.theme['subtitle'],(p(18),p(44)),self.small,'muted_color')
+        x,y=p(18),p(70)
         for name in ['Open','Pause','Reset','Layout','Fullscreen','Speed','Save state','Load state','Settings']:
-            if x+self.small.size(name)[0]+40>W:x=18;y+=36
-            x+=self.button(name,x,y)+6
-        area=pg.Rect(18,y+45,max(1,W-36),max(1,H-y-(100 if self.theme['show_status'] else 55)));gap=max(0,int(self.theme['screen_gap']))
+            label={'Pause':'Resume' if self.paused else 'Pause','Speed':f'{self.multiplier():g}× speed'}.get(name,name)
+            if x>p(18) and x+self.small.size(label)[0]+p(40)>W:x=p(18);y+=p(36)
+            x+=self.button(name,x,y)+p(6)
+        area=pg.Rect(p(18),y+p(45),max(1,W-p(36)),max(1,H-y-p(100 if self.theme['show_status'] else 55)));gap=min(max(0,p(int(self.theme['screen_gap']))),max(0,min(area.w,area.h)-2))
         if self.frame:
             src=self.frame;sw,sh=src.get_size()
             # Default melonDS DS layout is both screens stacked. Split only when the ratio matches a 2-screen stack.
@@ -182,14 +233,20 @@ class App:
                     for source,r in zip((a,b),rects):self.blit_scaled(source,r)
                     self.touch_rect=rects[1]
             else:
-                scale=min(area.w/sw,area.h/sh);r=pg.Rect(0,0,int(sw*scale),int(sh*scale));r.center=area.center;self.blit_scaled(src,r);self.touch_rect=None
+                scale=min(area.w/sw,area.h/sh)
+                if self.theme['integer_scale'] and scale>=1:scale=int(scale)
+                r=pg.Rect(0,0,max(1,int(sw*scale)),max(1,int(sh*scale)));r.center=area.center;self.blit_scaled(src,r);self.touch_rect=None
         else:
-            ww=min(area.w,int(area.h*.65));hh=int(ww*.75);hh=min(hh,(area.h-gap)//2);ww=int(hh*4/3)
+            ww=max(1,min(area.w,int(area.h*.65)));hh=max(1,min(int(ww*.75),(area.h-gap)//2));ww=max(1,int(hh*4/3))
             for i,label in enumerate(('TOP DISPLAY','TOUCH DISPLAY')):
-                r=pg.Rect(area.centerx-ww//2,area.centery-hh-gap//2+i*(hh+gap),ww,hh);pg.draw.rect(self.screen,self.theme['panel'],r,border_radius=5);t=self.font.render(label,True,self.theme['muted_color']);self.screen.blit(t,t.get_rect(center=r.center))
+                r=pg.Rect(area.centerx-ww//2,area.centery-hh-gap//2+i*(hh+gap),ww,hh);pg.draw.rect(self.screen,self.theme['panel'],r,border_radius=p(5));t=self.font.render(label,True,self.theme['muted_color']);self.screen.blit(t,t.get_rect(center=r.center))
         if self.theme['show_status']:
-            pg.draw.line(self.screen,self.theme['panel'],(18,H-49),(W-18,H-49));status=self.notice if time.monotonic()<self.notice_until or not self.core else f'{self.rom.name} | {"Paused" if self.paused else "Running"} | {self.multiplier():g}× | {"Muted" if self.sound and self.sound.silent else "Audio"} | Slot {self.theme["state_slot"]}'
-            self.text(status[:max(10,W//7)],(18,H-40),self.small);self.text('Settings: '+self.theme['hotkeys']['Settings'].upper()+'   |   Changes saved automatically',(18,H-21),self.small,'muted_color')
+            pg.draw.line(self.screen,self.theme['panel'],(p(18),H-p(49)),(W-p(18),H-p(49)),p(1));status=self.notice if time.monotonic()<self.notice_until or not self.core else f'{self.rom.name} | {"Paused" if self.paused else "Running"} | {self.multiplier():g}× | {"Muted" if self.sound and self.sound.silent else "Audio"} | Slot {self.theme["state_slot"]}'
+            limit=max(1,W-p(36))
+            if self.small.size(status)[0]>limit:
+                while status and self.small.size(status+'…')[0]>limit:status=status[:-1]
+                status+='…'
+            self.text(status,(p(18),H-p(40)),self.small);self.text('Settings: '+self.theme['hotkeys']['Settings'].upper()+'   |   Changes saved automatically',(p(18),H-p(21)),self.small,'muted_color')
         pg.display.flip()
     def blit_scaled(self,s,r):
         if r.w<=0 or r.h<=0:return
