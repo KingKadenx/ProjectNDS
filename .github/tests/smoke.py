@@ -12,7 +12,7 @@ release=Path(__file__).resolve().parents[2]/'release'
 sys.path.insert(0,str(release))
 # Settings needs only pygame's key-name lookup for this UI test.
 sys.modules['pygame']=SimpleNamespace(key=SimpleNamespace(key_code=lambda k:k.lower()))
-from settings import DEFAULTS, Settings, section_defaults, RoundedSlider
+from settings import DEFAULTS, Settings, section_defaults, RoundedSlider, pad_labels, pad_pressed
 from core import Core, normalize_cheat, validate_cheats
 
 root=tk.Tk()
@@ -23,7 +23,8 @@ class FakeApp:
     ui_factor=1.0
     core=None
     rom=None
-    def __init__(self):self.theme=theme;self.settings=None
+    def __init__(self):self.theme=theme;self.settings=None;self.pad_info={};self.active_pad=set()
+    def pad_active(self,device):return set(self.active_pad)
     def apply_setting(self,key,value):self.theme[key]=value
     def apply_binding(self,group,name,key):self.theme[group][name]=key
     def restore_section(self,section):self.theme.update(section_defaults(section))
@@ -40,6 +41,20 @@ try:
         win.show_page('Controls');root.update()
         assert len(win.binding_widgets)==len(theme['keys'])+len(theme['hotkeys'])+len(theme['slot_keys'])
         assert theme['slot_save_modifier']=='Shift' and theme['slot_load_modifier']=='Ctrl'
+        assert win.slot_column.master is win.pad_column.master
+        assert win.pad_widgets['A'][2].cget('state')=='disabled'
+        app.pad_info={7:{'name':'DualSense Wireless Controller','labels':pad_labels('DualSense Wireless Controller',{'a':'b1','b':'b2','x':'b0','rightshoulder':'b5','lefttrigger':'a4'},8)}}
+        win.refresh_pad_devices()
+        assert win.pad_widgets['A'][0].get()=='Square'
+        app.active_pad={1};win.begin_pad_record('A');win.poll_pad_record()
+        assert win.pad_capture is not None and theme['pad_buttons']['A']==0
+        app.active_pad=set();win.poll_pad_record()
+        app.active_pad={1};win.poll_pad_record()
+        assert win.pad_capture is None and theme['pad_buttons']['A']==1 and win.pad_widgets['A'][0].get()=='Cross'
+        app.active_pad=set();win.begin_pad_record('B');app.active_pad={'a4+'};win.poll_pad_record()
+        assert theme['pad_buttons']['B']=='a4+' and win.pad_widgets['B'][0].get()=='L2'
+        win.restore_defaults('Controls');assert theme['pad_buttons']==DEFAULTS['pad_buttons']
+        app.active_pad=set();app.pad_info={};win.refresh_pad_devices()
         for page in win.pages:
             win.show_page(page);root.update()
             assert sum(item.selected for item in win.nav.values())==1
@@ -121,6 +136,12 @@ try:
 finally:
     root.destroy()
 
+# SDL names come from the device mapping rather than assumed raw indices.
+assert pad_labels('Xbox Controller',{'a':'b3','rightshoulder':'b1','dpleft':'h0.8'},4)=={0:'Button 0',1:'RB',2:'Button 2',3:'A','h0.8':'D-pad Left'}
+assert pad_labels('Unknown controller',{},3)=={0:'Button 0',1:'Button 1',2:'Button 2'}
+joy=SimpleNamespace(get_numbuttons=lambda:4,get_button=lambda n:n==3,get_numaxes=lambda:2,get_axis=lambda n:.9,get_numhats=lambda:1,get_hat=lambda n:(-1,1))
+assert pad_pressed(joy,3) and not pad_pressed(joy,0) and not pad_pressed(joy,-1)
+assert pad_pressed(joy,'a1+') and not pad_pressed(joy,'a1-') and pad_pressed(joy,'h0.8') and pad_pressed(joy,'h0.1')
 # Verify formatting, persistence, and actual ABI argument order via a fake core.
 code='12345678 90abcdef\nD2000000 00000000'
 assert normalize_cheat(code)=='12345678 90ABCDEF\nD2000000 00000000'
