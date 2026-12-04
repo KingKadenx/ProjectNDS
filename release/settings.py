@@ -750,3 +750,47 @@ class Settings:
     def change_core(self,key,var):
         try:self.app.apply_core_option(key,var.get());self.note.set('Core option saved. Reload ROM if the change is not immediate.')
         except Exception as e:self.note.set(str(e))
+
+
+def open_speed_popup(app):
+    """Small standalone speed editor; does not construct Settings."""
+    existing=getattr(app,'speed_popup',None)
+    if existing is not None and existing.winfo_exists():
+        existing.lift();existing.focus_force();return
+    p=Settings.P;px=app.px
+    win=tk.Toplevel(app.tk);app.speed_popup=win;win.withdraw()
+    win.title('Fast-forward speed');win.configure(bg=p['bg']);win.resizable(False,False)
+    win.attributes('-topmost',True)
+    frame=tk.Frame(win,bg=p['card'],padx=px(16),pady=px(12));frame.pack(fill='both',expand=True,padx=px(10),pady=px(10))
+    tk.Label(frame,text='Fast-forward speed',bg=p['card'],fg=p['text'],font=('Segoe UI',11,'bold')).pack(anchor='w')
+    tk.Label(frame,text='1–50× · left-click Speed to toggle',bg=p['card'],fg=p['muted'],font=('Segoe UI',9)).pack(anchor='w')
+    row=tk.Frame(frame,bg=p['card']);row.pack(fill='x',pady=px(8))
+    value=tk.DoubleVar(win,value=app.theme['fast_speed'])
+    display=tk.StringVar(win,value=f"{value.get():g}×")
+    entry=tk.Entry(row,textvariable=display,width=7,justify='center',bg=p['input'],fg=p['text'],insertbackground=p['text'],relief='flat')
+    entry.pack(side='right',padx=(px(14),0),ipady=px(4))
+    def refresh():
+        value.set(app.theme['fast_speed']);display.set(f"{value.get():g}×")
+    win.refresh_speed=refresh
+    def apply(raw):
+        try:
+            import math
+            number=float(raw)
+            if not math.isfinite(number):raise ValueError()
+            number=round(max(1.,min(50.,number)),1)
+            if number!=app.theme['fast_speed']:app.apply_setting('fast_speed',number)
+        except (ValueError,TypeError):pass
+        refresh()
+    slider=RoundedSlider(row,value,1,50,.1,apply,px,p);slider.configure(width=px(290));slider.pack(side='left',fill='x',expand=True)
+    def enter(event=None):
+        apply(display.get().strip().removesuffix('×'));return 'break'
+    entry.bind('<Return>',enter);entry.bind('<FocusOut>',enter)
+    def close(event=None):
+        app.speed_popup=None;win.destroy()
+    tk.Button(frame,text='Done',command=close,bg=p['accent'],fg=p['text'],activebackground=p['hover'],activeforeground=p['text'],relief='flat',padx=px(14),pady=px(4)).pack(anchor='e')
+    win.protocol('WM_DELETE_WINDOW',close);win.bind('<Escape>',close)
+    win.update_idletasks()
+    w,h=win.winfo_reqwidth(),win.winfo_reqheight()
+    x,y=win.winfo_pointerx(),win.winfo_pointery()
+    win.geometry(f'+{max(0,min(x,win.winfo_screenwidth()-w))}+{max(0,min(y,win.winfo_screenheight()-h))}')
+    win.deiconify();win.lift();win.focus_force()
