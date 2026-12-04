@@ -163,7 +163,7 @@ import pygame as pg
 import numpy as np
 from core import Core,GoogleDrive,atomic
 from concurrent.futures import ThreadPoolExecutor
-from settings import Settings,read_config,save_config,core_locked,LAYOUTS,section_defaults,open_speed_popup
+from settings import Settings,read_config,save_config,core_locked,LAYOUTS,section_defaults,open_speed_popup,pad_labels,pad_pressed
 ROOT=Path(__file__).resolve().parent
 IDS={'B':0,'Y':1,'Select':2,'Start':3,'Up':4,'Down':5,'Left':6,'Right':7,'A':8,'X':9,'L':10,'R':11}
 
@@ -221,6 +221,8 @@ class App:
                 import ctypes
                 ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID('ProjectNDS.Emulator')
             except Exception:pass
+        # Settings is a separate Tk window; SDL must still report gamepad input.
+        os.environ.setdefault('SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS','1')
         pg.display.init();pg.font.init();self.read_theme()
         # Preserve the optional Poké Ball icon from the earlier manual setup.
         try:
@@ -243,7 +245,7 @@ class App:
         self.tk=tk.Tk();self.tk.withdraw();self.tk.attributes('-topmost',True)
         self.update_busy=False;self.restart_args=None;self.restoring=False;self.speed_popup=None
         self.io=ThreadPoolExecutor(max_workers=1,thread_name_prefix='NDS-cloud');self.disk=ThreadPoolExecutor(max_workers=1,thread_name_prefix='NDS-save');self.job=None;self.pending=[];self.ui_cache_key=None;self.text_cache={};self.scaled_cache={}
-        self.settings=None;self.joys={};pg.joystick.init();self.update_title();self.sync_joysticks()
+        self.settings=None;self.joys={};self.pad_info={};pg.joystick.init();self.update_title();self.sync_joysticks()
     def px(self,n):return max(1,round(n*self.ui_factor)) if n>0 else round(n*self.ui_factor)
     def refresh_ui(self):
         W,H=self.screen.get_size();mode=self.theme.get('ui_scale','Auto')
@@ -282,6 +284,9 @@ class App:
         self.slot_hotkeys={pg.key.key_code(key):int(name.split()[-1]) for name,key in self.theme['slot_keys'].items()}
     def apply_binding(self,group,name,key):
         if group!='pad_buttons':pg.key.key_code(key)  # validate before changing config
+        else:
+            import re
+            if not (isinstance(key,int) and -1<=key<=255 or isinstance(key,str) and re.fullmatch(r'(?:a\d+[+-]|h\d+\.[1248])',key)):raise ValueError('Invalid controller input.')
         if group=='slot_keys':
             if key in ('left shift','right shift','left ctrl','right ctrl','left alt','right alt'):raise ValueError('Choose a non-modifier key for the slot.')
             if any(n!=name and pg.key.key_code(k)==pg.key.key_code(key) for n,k in self.theme[group].items()):raise ValueError('That key is already assigned to another save slot.')
@@ -368,15 +373,39 @@ class App:
         if self.sound:self.sound.set_speed(self.multiplier());self.sound.set_silent(self.theme['muted'] or (self.theme['mute_unfocused'] and not pg.key.get_focused()) or (not self.theme['audio_fast'] and self.multiplier()!=1) or self.paused or self.restoring)
     def multiplier(self):return self.theme['fast_speed'] if self.fast else 1.
     def sync_joysticks(self):
+        try:
+            from pygame._sdl2 import controller
+            if not controller.get_init():controller.init()
+        except Exception:controller=None
+        seen=set()
         for i in range(pg.joystick.get_count()):
-            j=pg.joystick.Joystick(i);j.init();self.joys[j.get_instance_id()]=j
+            try:
+                j=pg.joystick.Joystick(i);j.init();iid=j.get_instance_id();seen.add(iid)
+                if iid in self.joys:continue
+                self.joys[iid]=j;mapping={};name=j.get_name()
+                if controller is not None:
+                    try:
+                        if controller.is_controller(i):
+                            c=controller.Controller(i)
+                            try:mapping=c.get_mapping()
+                            finally:c.quit()
+                    except Exception:pass
+                self.pad_info[iid]={'name':name,'labels':pad_labels(name,mapping,j.get_numbuttons())}
+            except pg.error:pass
+        for iid in set(self.joys)-seen:self.joys.pop(iid,None);self.pad_info.pop(iid,None)
+        if self.settings:self.settings.refresh_pad_devices()
+    def pad_active(self,device):
+        joy=self.joys.get(device)
+        if joy is None:return set()
+        try:return {value for value in self.pad_info[device]['labels'] if pad_pressed(joy,value)}
+        except (pg.error,KeyError):return set()
     def controller_input(self):
         buttons=set()
-        if not self.theme['gamepad']:return buttons
+        if not self.theme['gamepad'] or self.settings and self.settings.pad_capture is not None:return buttons
         for j in self.joys.values():
             try:
                 for name,i in self.theme['pad_buttons'].items():
-                    if name in IDS and 0<=i<j.get_numbuttons() and j.get_button(i):buttons.add(IDS[name])
+                    if name in IDS and pad_pressed(j,i):buttons.add(IDS[name])
                 x,y=j.get_hat(0) if j.get_numhats() else (0,0)
                 if j.get_numaxes()>=2:
                     ax,ay=j.get_axis(0),j.get_axis(1);x=x or (1 if ax>.5 else -1 if ax<-.5 else 0);y=y or (-1 if ay>.5 else 1 if ay<-.5 else 0)
@@ -775,7 +804,9 @@ class App:
                     if self.sound and self.theme['mute_unfocused']:self.sound.set_silent(True)
                     if self.core and self.job is None:self.core.buttons.clear();self.core.touch=(0,0,False)
                 elif e.type==pg.JOYDEVICEADDED:self.sync_joysticks()
-                elif e.type==pg.JOYDEVICEREMOVED:self.joys.pop(e.instance_id,None)
+                elif e.type==pg.JOYDEVICEREMOVED:
+                    self.joys.pop(e.instance_id,None);self.pad_info.pop(e.instance_id,None)
+                    if self.settings:self.settings.refresh_pad_devices()
                 elif e.type==pg.MOUSEBUTTONDOWN and e.button in (1,3):
                     for r,name in self.rects:
                         if r.collidepoint(e.pos):
@@ -783,6 +814,7 @@ class App:
                             elif name=='Speed':open_speed_popup(self)
                             break
             if not self.running:break
+            if self.settings:self.settings.poll_pad_record()
             self.sync_audio()
             if self.core and not self.paused and not self.restoring and not (self.theme['pause_unfocused'] and not pg.key.get_focused()):
                 now=time.monotonic();rate=(self.core.av.timing.fps or 59.898)*self.multiplier();period=1/rate
