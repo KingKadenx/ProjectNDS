@@ -398,7 +398,7 @@ class Settings:
         for child in widget.winfo_children():self.install_wheel_bindings(child)
     def update_scroll_region(self,canvas):
         bounds=canvas.bbox('all')
-        if bounds and tuple(map(int,canvas.cget('scrollregion').split() or (0,0,0,0)))!=bounds:
+        if bounds and tuple(map(int,canvas.tk.splitlist(canvas.cget('scrollregion')) or (0,0,0,0)))!=bounds:
             canvas.configure(scrollregion=bounds)
     def resize_scroll_content(self,canvas,item,width):
         if int(float(canvas.itemcget(item,'width')))!=width:canvas.itemconfigure(item,width=width)
