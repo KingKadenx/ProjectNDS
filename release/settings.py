@@ -172,6 +172,12 @@ def pad_labels(name,mapping,count):
             axis=re.search(r'a\d+',raw).group()
             sign='-' if raw.startswith('-') or raw.endswith('~') else '+'
             labels[axis+sign]=titles[semantic]
+    # Name actual analog directions independently of the DS directional aliases.
+    for semantic,negative,positive in (('leftx','Left stick Left','Left stick Right'),('lefty','Left stick Up','Left stick Down'),('rightx','Right stick Left','Right stick Right'),('righty','Right stick Up','Right stick Down')):
+        raw=mapping.get(semantic)
+        m=re.fullmatch(r'a(\d+)(~?)',raw) if isinstance(raw,str) else None
+        if m:
+            axis='a'+m[1];inv=bool(m[2]);labels[axis+('+' if inv else '-')]=negative;labels[axis+('-' if inv else '+')]=positive
     return labels
 
 TOUCHPAD_BINDINGS={'touchpad-left':'Touchpad Left','touchpad-right':'Touchpad Right'}
