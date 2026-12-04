@@ -335,9 +335,11 @@ class App:
             self.core=c;self.rom=Path(path);self.sound=Audio(c.av.timing.sample_rate or 32768,self.theme.get('volume',.7));self.paused=False;self.fast=False;self.next_frame=time.monotonic()
             (ROOT/'core_options_available.json').write_text(json.dumps(c.option_defs,indent=2),encoding='utf-8')
             self.sync_audio()
-            if self.settings:self.settings.core_tab()
+            if self.settings:self.settings.core_tab();self.settings.cheat_tab()
             self.msg('Loaded '+self.rom.name+(' | audio unavailable' if not self.sound.enabled else ''))
-        except Exception as e:self.msg('Load failed: '+str(e));traceback.print_exc()
+        except Exception as e:
+            self.msg('Load failed: '+str(e));traceback.print_exc()
+            if self.settings:self.settings.core_tab();self.settings.cheat_tab()
     def toggle_full(self):
         self.full=not self.full
         self.screen=pg.display.set_mode((0,0),pg.FULLSCREEN) if self.full else pg.display.set_mode((self.theme['window_width'],self.theme['window_height']),pg.RESIZABLE)
@@ -357,7 +359,7 @@ class App:
             elif name=='Save state' and self.core:self.core.state(slot=self.theme['state_slot']);self.msg('State saved: slot '+str(self.theme['state_slot']))
             elif name=='Load state' and self.core:
                 self.core.state(True,slot=self.theme['state_slot']);self.msg('State loaded: slot '+str(self.theme['state_slot']));self.sound.clear() if self.sound else None
-            elif name=='Reset' and self.core:self.core.lib.retro_reset();self.msg('Console reset')
+            elif name=='Reset' and self.core:self.core.reset();self.msg('Console reset')
             elif name=='Speed' and self.core:
                 self.fast=not self.fast;self.sound.clear() if self.sound else None;self.next_frame=time.monotonic()
         except Exception as e:self.msg(e)
