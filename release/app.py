@@ -163,7 +163,7 @@ import pygame as pg
 import numpy as np
 from core import Core,GoogleDrive,atomic
 from concurrent.futures import ThreadPoolExecutor
-from settings import Settings,read_config,save_config,core_locked,LAYOUTS,section_defaults,speed_fraction,speed_from_fraction,pad_labels,pad_pressed,validate_custom_layout,display_version
+from settings import Settings,read_config,save_config,core_locked,LAYOUTS,section_defaults,speed_fraction,speed_from_fraction,pad_labels,pad_pressed,validate_custom_layout,display_version,pad_stick,pad_semantic_binding,pad_stylus_pressed
 ROOT=Path(__file__).resolve().parent
 IDS={'B':0,'Y':1,'Select':2,'Start':3,'Up':4,'Down':5,'Left':6,'Right':7,'A':8,'X':9,'L':10,'R':11}
 
@@ -345,6 +345,29 @@ def layout_uv(geometry,pos):
     u=dx/max(1,w)+.5;v=dy/max(1,h)+.5
     return (u,v) if 0<=u<=1 and 0<=v<=1 else None
 
+def stylus_velocity(x,y,deadzone):
+    import math
+    magnitude=math.hypot(x,y)
+    if magnitude<=deadzone:return 0.,0.
+    # Radial dead zone and nonlinear response: fine aiming near center,
+    # full-speed movement at the edge without a diagonal speed boost.
+    strength=(min(1.,(magnitude-deadzone)/(1.-deadzone)))**1.7
+    return x/magnitude*strength,y/magnitude*strength
+
+def stylus_move(position,velocity,speed,dt,angle=0):
+    x,y=layout_local(velocity[0],velocity[1],angle)
+    u,v=position
+    return max(0.,min(1.,u+x*speed*dt/255)),max(0.,min(1.,v+y*speed*dt/191))
+
+def stylus_touch(position):
+    u,v=position
+    return int(u*65534-32767),int((.5+v*.5)*65534-32767),True
+
+def stylus_screen_position(geometry,position):
+    cx,cy,w,h,a=geometry;u,v=position
+    dx,dy=layout_world((u-.5)*max(0,w-1),(v-.5)*max(0,h-1),a)
+    return round(cx+dx),round(cy+dy)
+
 class App:
     def __init__(self):
         if sys.platform=='win32':
@@ -383,7 +406,7 @@ class App:
         self.update_busy=False;self.restart_args=None;self.restoring=False;self.speed_popup=False;self.speed_drag=False;self.speed_edit=None;self.speed_mouse_block=False
         self.layout_edit=False;self.layout_draft=None;self.layout_selected=0;self.layout_drag=None;self.layout_mouse_block=False;self.layout_area=None;self.preset_rects={};self.custom_geometry=[];self.layout_done_rect=None;self.layout_reset_rect=None;self.layout_cancel_rect=None
         self.io=ThreadPoolExecutor(max_workers=1,thread_name_prefix='NDS-cloud');self.disk=ThreadPoolExecutor(max_workers=1,thread_name_prefix='NDS-save');self.job=None;self.pending=[];self.ui_cache_key=None;self.text_cache={};self.scaled_cache={}
-        self.settings=None;self.joys={};self.pad_info={};pg.joystick.init();self.update_title();self.sync_joysticks()
+        self.settings=None;self.joys={};self.pad_info={};self.stylus_position=(.5,.5);self.stylus_visible=False;self.stylus_down=False;self.stylus_pending=False;self.stylus_device=None;self.stylus_clock=time.monotonic();pg.joystick.init();self.update_title();self.sync_joysticks()
     def px(self,n):return max(1,round(n*self.ui_factor)) if n>0 else round(n*self.ui_factor)
     def refresh_ui(self):
         W,H=self.screen.get_size();mode=self.theme.get('ui_scale','Auto')
@@ -424,7 +447,7 @@ class App:
         if group!='pad_buttons':pg.key.key_code(key)  # validate before changing config
         else:
             import re
-            if not (isinstance(key,int) and -1<=key<=255 or isinstance(key,str) and re.fullmatch(r'(?:a\d+[+-]|h\d+\.[1248])',key)):raise ValueError('Invalid controller input.')
+            if not (isinstance(key,int) and -1<=key<=255 or isinstance(key,str) and re.fullmatch(r'(?:a\d+[+-]|h\d+\.[1248])',key) or name=='Stylus tap' and key=='auto-r3'):raise ValueError('Invalid controller input.')
         if group=='slot_keys':
             if key in ('left shift','right shift','left ctrl','right ctrl','left alt','right alt'):raise ValueError('Choose a non-modifier key for the slot.')
             if any(n!=name and pg.key.key_code(k)==pg.key.key_code(key) for n,k in self.theme[group].items()):raise ValueError('That key is already assigned to another save slot.')
@@ -529,7 +552,7 @@ class App:
                             try:mapping=c.get_mapping()
                             finally:c.quit()
                     except Exception:pass
-                self.pad_info[iid]={'name':name,'labels':pad_labels(name,mapping,j.get_numbuttons())}
+                self.pad_info[iid]={'name':name,'labels':pad_labels(name,mapping,j.get_numbuttons()),'mapping':mapping}
             except pg.error:pass
         for iid in set(self.joys)-seen:self.joys.pop(iid,None);self.pad_info.pop(iid,None)
         if self.settings:self.settings.refresh_pad_devices()
@@ -541,17 +564,67 @@ class App:
     def controller_input(self):
         buttons=set()
         if not self.theme['gamepad'] or self.settings and self.settings.pad_capture is not None:return buttons
-        for j in self.joys.values():
+        for device,j in self.joys.items():
             try:
+                mapping=self.pad_info.get(device,{}).get('mapping',{})
                 for name,i in self.theme['pad_buttons'].items():
                     if name in IDS and pad_pressed(j,i):buttons.add(IDS[name])
                 x,y=j.get_hat(0) if j.get_numhats() else (0,0)
-                if j.get_numaxes()>=2:
-                    ax,ay=j.get_axis(0),j.get_axis(1);x=x or (1 if ax>.5 else -1 if ax<-.5 else 0);y=y or (-1 if ay>.5 else 1 if ay<-.5 else 0)
+                ax,ay=pad_stick(j,mapping,'left');x=x or (1 if ax>.5 else -1 if ax<-.5 else 0);y=y or (-1 if ay>.5 else 1 if ay<-.5 else 0)
+                for name,semantic in (('Up','dpup'),('Down','dpdown'),('Left','dpleft'),('Right','dpright')):
+                    if pad_pressed(j,pad_semantic_binding(mapping.get(semantic))):buttons.add(IDS[name])
                 if x:buttons.add(IDS['Right' if x>0 else 'Left'])
                 if y:buttons.add(IDS['Up' if y>0 else 'Down'])
             except pg.error:pass
         return buttons
+    def stylus_geometry(self):
+        if self.layout_edit:return None
+        if self.layout=='custom' and len(self.custom_geometry)==2:return self.custom_geometry[1]
+        r=self.touch_rect
+        return (r.x+r.w/2,r.y+r.h/2,r.w,r.h,0) if r is not None and r.w>1 and r.h>1 else None
+    def update_stylus(self):
+        now=time.monotonic();dt=max(0.,min(.05,now-self.stylus_clock));self.stylus_clock=now
+        geometry=self.stylus_geometry()
+        active=(self.core is not None and self.frame is not None and self.theme['gamepad'] and self.theme.get('pad_stylus',True)
+                and pg.key.get_focused() and not self.layout_edit and not self.speed_popup and not self.restoring
+                and not (self.settings and self.settings.pad_capture is not None) and geometry is not None)
+        if not active:
+            self.stylus_down=False;self.stylus_pending=False
+            return
+        # Pick one physical controller; a second pad cannot accidentally tap
+        # the cursor while the first pad is moving it.
+        selected=None
+        for device in sorted(self.joys,key=lambda i:i!=self.stylus_device):
+            joy=self.joys[device];mapping=self.pad_info.get(device,{}).get('mapping',{})
+            try:
+                x,y=pad_stick(joy,mapping,'right')
+                velocity=stylus_velocity(x,y,self.theme['stylus_deadzone'])
+                pressed=pad_stylus_pressed(joy,mapping,self.theme['pad_buttons'].get('Stylus tap','auto-r3'))
+            except pg.error:continue
+            if pressed or velocity!=(0.,0.):
+                selected=(device,velocity,pressed);break
+        if selected is None:
+            self.stylus_down=False
+            if self.paused:self.stylus_pending=False
+            return
+        device,velocity,pressed=selected
+        if device!=self.stylus_device:self.stylus_down=False;self.stylus_pending=False
+        self.stylus_device=device;self.stylus_visible=True
+        self.stylus_position=stylus_move(self.stylus_position,velocity,self.theme['stylus_speed'],dt,geometry[4])
+        if pressed and not self.stylus_down and not self.paused:self.stylus_pending=True
+        self.stylus_down=pressed and not self.paused
+        if self.paused:self.stylus_pending=False
+    def draw_stylus(self):
+        if not (self.stylus_visible and self.core and self.frame and self.theme['gamepad'] and self.theme.get('pad_stylus',True)
+                and self.stylus_device in self.joys and pg.key.get_focused() and not self.layout_edit and not self.speed_popup and not self.restoring):return
+        geometry=self.stylus_geometry()
+        if geometry is None:return
+        x,y=stylus_screen_position(geometry,self.stylus_position)
+        radius=max(4,min(self.px(11),round(min(geometry[2],geometry[3])*.035)))
+        color='#8AB4F8' if self.stylus_down else '#FFFFFF'
+        pg.draw.circle(self.screen,'#101010',(x,y),radius+1,max(2,self.px(2)))
+        pg.draw.circle(self.screen,color,(x,y),radius,max(1,self.px(1)))
+        pg.draw.circle(self.screen,color,(x,y),max(1,radius//4))
     def update_title(self):
         try:version=(ROOT/'VERSION').read_text(encoding='utf-8').strip()
         except OSError:version=''
@@ -629,6 +702,7 @@ class App:
             if self.core:self.core.close();self.core=None
             if self.sound:self.sound.clear();self.sound=None
             self.frame=None;self.last_frame_obj=None;self.last_message_count=0;self.state_notice='';self.state_notice_until=0.
+            self.stylus_position=(.5,.5);self.stylus_visible=False;self.stylus_down=False;self.stylus_pending=False
             self.scaled_cache.clear();self.rom=None;self.paused=True
             if self.settings:self.settings.core_tab();self.settings.cheat_tab()
             ext='.dll' if sys.platform=='win32' else '.so'
@@ -939,6 +1013,7 @@ class App:
                 while status and self.small.size(status+'…')[0]>limit:status=status[:-1]
                 status+='…'
             self.text(status,(p(18),H-p(32)),self.small)
+        self.draw_stylus()
         if not self.layout_edit:
             rect=self.game_notice_rect if self.game_notice_rect is not None else self.preset_rects.get(0,self.preset_rects.get(1))
             self.draw_state_notice(rect)
@@ -1259,6 +1334,7 @@ class App:
                 elif e.type==pg.JOYDEVICEADDED:self.sync_joysticks()
                 elif e.type==pg.JOYDEVICEREMOVED:
                     self.joys.pop(e.instance_id,None);self.pad_info.pop(e.instance_id,None)
+                    if self.stylus_device==e.instance_id:self.stylus_device=None;self.stylus_visible=False;self.stylus_down=False;self.stylus_pending=False
                     if self.settings:self.settings.refresh_pad_devices()
                 elif e.type==pg.MOUSEBUTTONDOWN and e.button in (1,3):
                     for r,name in self.rects:
@@ -1270,6 +1346,7 @@ class App:
             if not self.running:break
             if self.window_save_due is not None and time.monotonic()>=self.window_save_due:self.remember_window_size()
             if self.settings:self.settings.poll_pad_record()
+            self.update_stylus()
             self.sync_audio()
             if self.core and not self.paused and not self.restoring and not (self.theme['pause_unfocused'] and not pg.key.get_focused()):
                 now=time.monotonic();rate=(self.core.av.timing.fps or 59.898)*self.multiplier();period=1/rate
@@ -1277,7 +1354,7 @@ class App:
                 steps=0
                 while time.monotonic()>=self.next_frame and steps<max(4,int(self.multiplier())+1) and (steps==0 or time.monotonic()-now<.008):
                     keys=pg.key.get_pressed();focused=pg.key.get_focused();self.core.buttons={v for k,values in self.keymap.items() if focused and not self.speed_popup and not self.layout_edit and keys[k] for v in values}
-                    if focused and not self.layout_edit:self.core.buttons.update(self.controller_input())
+                    if focused and not self.layout_edit and not self.speed_popup:self.core.buttons.update(self.controller_input())
                     # libretro pointer coordinates span the whole stacked core framebuffer, not just the bottom screen.
                     r=self.touch_rect;mx,my=pg.mouse.get_pos();down=pg.mouse.get_pressed()[0] and focused and not self.speed_popup and not self.speed_mouse_block and not self.layout_edit and not self.layout_mouse_block
                     if down and self.layout=='custom' and len(self.custom_geometry)==2:
@@ -1287,7 +1364,10 @@ class App:
                         px=(mx-r.x)/(r.w-1);py=(my-r.y)/(r.h-1)
                         if self.frame and abs(self.frame.get_width()/self.frame.get_height()-2/3)<.04:py=.5+py*.5
                         self.core.touch=(int(px*65534-32767),int(py*65534-32767),True)
+                    elif focused and not self.layout_edit and not self.speed_popup and not pg.mouse.get_pressed()[0] and (self.stylus_down or self.stylus_pending) and self.stylus_geometry() is not None:
+                        self.core.touch=stylus_touch(self.stylus_position)
                     else:self.core.touch=(0,0,False)
+                    self.stylus_pending=False
                     self.core.step();steps+=1;self.next_frame+=period
                     if self.sound:self.sound.feed(self.core.audio)
                 if self.core.frame is not None and self.core.frame is not self.last_frame_obj:
