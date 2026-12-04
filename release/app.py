@@ -163,7 +163,7 @@ import pygame as pg
 import numpy as np
 from core import Core,GoogleDrive,atomic
 from concurrent.futures import ThreadPoolExecutor
-from settings import Settings,read_config,save_config,core_locked,LAYOUTS,section_defaults,open_speed_popup,pad_labels,pad_pressed
+from settings import Settings,read_config,save_config,core_locked,LAYOUTS,section_defaults,speed_fraction,speed_from_fraction,pad_labels,pad_pressed
 ROOT=Path(__file__).resolve().parent
 IDS={'B':0,'Y':1,'Select':2,'Start':3,'Up':4,'Down':5,'Left':6,'Right':7,'A':8,'X':9,'L':10,'R':11}
 
@@ -243,7 +243,7 @@ class App:
         self.core=None;self.sound=None;self.rom=None;self.paused=False;self.fast=False;self.running=True;self.full=False;self.layout=self.theme['layout'];self.frame=None;self.rects=[];self.touch_rect=None;self.next_frame=0.;self.notice='Open an .nds ROM to begin';self.notice_until=0;self.last_frame_obj=None;self.last_message_count=0
         self.clock=pg.time.Clock()
         self.tk=tk.Tk();self.tk.withdraw();self.tk.attributes('-topmost',True)
-        self.update_busy=False;self.restart_args=None;self.restoring=False;self.speed_popup=None
+        self.update_busy=False;self.restart_args=None;self.restoring=False;self.speed_popup=False;self.speed_drag=False;self.speed_edit=None;self.speed_mouse_block=False
         self.io=ThreadPoolExecutor(max_workers=1,thread_name_prefix='NDS-cloud');self.disk=ThreadPoolExecutor(max_workers=1,thread_name_prefix='NDS-save');self.job=None;self.pending=[];self.ui_cache_key=None;self.text_cache={};self.scaled_cache={}
         self.settings=None;self.joys={};self.pad_info={};pg.joystick.init();self.update_title();self.sync_joysticks()
     def px(self,n):return max(1,round(n*self.ui_factor)) if n>0 else round(n*self.ui_factor)
@@ -320,7 +320,6 @@ class App:
         if key in ('window_width','window_height') and not self.full:self.screen=pg.display.set_mode((self.theme['window_width'],self.theme['window_height']),pg.RESIZABLE)
         if key=='volume' and self.sound:self.sound.set_volume(value)
         if key in ('speed','fast_speed'):self.next_frame=time.monotonic()
-        if key=='fast_speed' and self.speed_popup is not None and self.speed_popup.winfo_exists():self.speed_popup.refresh_speed()
         if key in ('fast_speed','state_slot') and self.settings:
             for refresh in self.settings.value_refresh.get(key,()):refresh()
         if key=='title':self.update_title()
@@ -362,7 +361,6 @@ class App:
                 self.refresh_ui()
             elif section=='Emulation':
                 self.fast=False;self.next_frame=time.monotonic();self.sync_audio()
-                if self.speed_popup is not None and self.speed_popup.winfo_exists():self.speed_popup.refresh_speed()
             elif section=='Appearance':self.update_title()
         save_config(ROOT,self.theme)
     def apply_core_option(self,key,value):
@@ -664,7 +662,7 @@ class App:
             surface=font.render(str(text),True,self.theme[color]);self.text_cache[key]=surface
         self.screen.blit(surface,pos)
     def button_label(self,name):
-        return {'Pause':'Resume' if self.paused else 'Pause','Speed':f'{self.multiplier():g}× speed','Update':'Updating…' if self.update_busy else 'Update'}.get(name,name)
+        return {'Pause':'Resume' if self.paused else 'Pause','Speed':'Fast forward','Update':'Updating…' if self.update_busy else 'Update'}.get(name,name)
     def button_width(self,name):
         return self.small.size(self.button_label(name))[0]+self.px(22)
     def toolbar_rows(self,width):
@@ -682,7 +680,9 @@ class App:
     def button(self,name,x,y):
         label=self.button_label(name)
         p=self.px;w=self.button_width(name);r=pg.Rect(x,y,w,p(31));pg.draw.rect(self.screen,self.theme['panel'],r,border_radius=p(6))
-        if r.collidepoint(pg.mouse.get_pos()):pg.draw.rect(self.screen,self.theme['accent'],r,p(1),border_radius=p(6))
+        if name=='Speed':
+            if self.fast:pg.draw.rect(self.screen,'#2785DE',r,p(2),border_radius=p(6))
+        elif r.collidepoint(pg.mouse.get_pos()):pg.draw.rect(self.screen,self.theme['accent'],r,p(1),border_radius=p(6))
         self.text(label,(x+p(11),y+(r.h-self.small.get_height())//2),self.small);self.rects.append((r,name));return w
     def draw(self):
         self.refresh_ui();p=self.px
@@ -732,7 +732,87 @@ class App:
                 while status and self.small.size(status+'…')[0]>limit:status=status[:-1]
                 status+='…'
             self.text(status,(p(18),H-p(40)),self.small);self.text('Settings: '+self.theme['hotkeys']['Settings'].upper()+'   |   Changes saved automatically',(p(18),H-p(21)),self.small,'muted_color')
+        if self.speed_popup:self.draw_speed_popup()
         pg.display.flip()
+    def speed_geometry(self):
+        p=self.px;W,H=self.screen.get_size()
+        anchor=next((r for r,name in self.rects if name=='Speed'),None)
+        w=min(p(350),W-p(16));h=p(112)
+        x=max(p(8),min(W-w-p(8),(anchor.centerx if anchor else W//2)-w//2))
+        y=max(p(8),min(H-h-p(8),anchor.bottom+p(7) if anchor else p(75)))
+        box=pg.Rect(x,y,w,h)
+        entry=pg.Rect(box.right-p(84),box.top+p(10),p(70),p(28))
+        track=pg.Rect(box.left+p(18),box.top+p(62),max(1,box.w-p(36)),p(10))
+        return box,entry,track
+    def draw_speed_popup(self):
+        p=self.px;box,entry,track=self.speed_geometry()
+        shadow=box.move(p(3),p(4));pg.draw.rect(self.screen,'#090D14',shadow,border_radius=p(9))
+        pg.draw.rect(self.screen,'#1C2430',box,border_radius=p(9))
+        pg.draw.rect(self.screen,'#344052',box,p(1),border_radius=p(9))
+        def label(value,pos,color='#E7EDF7'):
+            self.screen.blit(self.small.render(value,True,color),pos)
+        label('Fast-forward speed',(box.left+p(14),box.top+p(16)))
+        pg.draw.rect(self.screen,'#293342',entry,border_radius=p(5))
+        if self.speed_edit is not None:pg.draw.rect(self.screen,'#2785DE',entry,p(1),border_radius=p(5))
+        value=self.theme['fast_speed']
+        shown=self.speed_edit+'|' if self.speed_edit is not None else f'{value:.1f}×'
+        surface=self.small.render(shown,True,'#E7EDF7');self.screen.blit(surface,surface.get_rect(center=entry.center))
+        pg.draw.rect(self.screen,'#344052',track,border_radius=p(5))
+        tx=track.left+round(track.w*speed_fraction(value))
+        if tx>track.left:pg.draw.rect(self.screen,'#2785DE',(track.left,track.y,tx-track.left,track.h),border_radius=p(5))
+        pg.draw.circle(self.screen,'#E7EDF7',(tx,track.centery),p(8));pg.draw.circle(self.screen,'#2785DE',(tx,track.centery),p(8),p(2))
+        for v in (1,2,5,10,20,50):
+            xx=track.left+round(track.w*speed_fraction(v))
+            tick=self.small.render(f'{v}×',True,'#A4B1C4')
+            self.screen.blit(tick,(max(box.left+p(4),min(box.right-p(4)-tick.get_width(),xx-tick.get_width()//2)),track.bottom+p(9)))
+    def choose_speed(self,value):
+        try:
+            value=round(max(1.,min(50.,float(value))),1)
+            if value!=self.theme['fast_speed']:self.apply_setting('fast_speed',value)
+        except (ValueError,TypeError,OSError) as e:self.msg(str(e))
+    def finish_speed_edit(self):
+        if self.speed_edit is not None:
+            text=self.speed_edit;self.speed_edit=None
+            if text:self.choose_speed(text)
+    def close_speed_popup(self,commit=True):
+        if commit:self.finish_speed_edit()
+        else:self.speed_edit=None
+        self.speed_popup=False;self.speed_drag=False
+    def speed_event(self,e):
+        # Modal mouse input stays in the SDL surface; it cannot click the DS touchscreen.
+        if e.type==pg.MOUSEBUTTONUP and e.button==1 and self.speed_mouse_block:
+            self.speed_mouse_block=False
+            if self.speed_popup and self.speed_drag:
+                _,_,track=self.speed_geometry();self.choose_speed(speed_from_fraction((e.pos[0]-track.left)/track.w))
+            self.speed_drag=False;return True
+        if not self.speed_popup:return False
+        box,entry,track=self.speed_geometry()
+        if e.type==pg.KEYDOWN:
+            if e.key==pg.K_ESCAPE:self.close_speed_popup(False)
+            elif e.key in (pg.K_RETURN,pg.K_KP_ENTER):self.finish_speed_edit()
+            elif e.key in (pg.K_LEFT,pg.K_DOWN,pg.K_RIGHT,pg.K_UP):
+                self.finish_speed_edit();self.choose_speed(self.theme['fast_speed']+(.1 if e.key in (pg.K_RIGHT,pg.K_UP) else -.1))
+            elif e.key==pg.K_BACKSPACE:
+                self.speed_edit=(self.speed_edit or '')[:-1]
+            elif getattr(e,'unicode','') and e.unicode in '0123456789.':
+                self.speed_edit=((self.speed_edit or '')+e.unicode)[:6]
+            return True
+        if e.type==pg.MOUSEBUTTONDOWN and e.button in (1,3):
+            if e.button==1:self.speed_mouse_block=True
+            if not box.collidepoint(e.pos):self.close_speed_popup();return True
+            if e.button==1:
+                if entry.collidepoint(e.pos):self.speed_edit=''
+                else:
+                    self.finish_speed_edit()
+                    if track.inflate(self.px(22),self.px(26)).collidepoint(e.pos):
+                        self.speed_drag=True;self.choose_speed(speed_from_fraction((e.pos[0]-track.left)/track.w))
+            return True
+        if e.type==pg.MOUSEMOTION and self.speed_drag:
+            self.choose_speed(speed_from_fraction((e.pos[0]-track.left)/track.w));return True
+        if e.type==pg.MOUSEWHEEL:
+            self.finish_speed_edit();self.choose_speed(self.theme['fast_speed']+e.y*.1);return True
+        if e.type==pg.WINDOWFOCUSLOST:self.close_speed_popup();self.speed_mouse_block=False
+        return False
     def blit_scaled(self,s,r):
         if r.w<=0 or r.h<=0:return
         mode=self.theme.get('screen_filter');key=(s.get_abs_offset(),s.get_size(),r.size,mode)
@@ -797,6 +877,7 @@ class App:
             for e in events:
                 if not self.running:break
                 if e.type==pg.QUIT:self.running=False
+                elif self.speed_event(e):continue
                 elif e.type==pg.DROPFILE:self.load(e.file)
                 elif e.type==pg.KEYDOWN:
                     self.dispatch_hotkeys(e.key,e.mod)
@@ -811,7 +892,7 @@ class App:
                     for r,name in self.rects:
                         if r.collidepoint(e.pos):
                             if e.button==1:self.action(name)
-                            elif name=='Speed':open_speed_popup(self)
+                            elif name=='Speed':self.speed_popup=True;self.speed_edit=None;self.speed_drag=False
                             break
             if not self.running:break
             if self.settings:self.settings.poll_pad_record()
@@ -821,10 +902,10 @@ class App:
                 if now-self.next_frame>.15:self.next_frame=now
                 steps=0
                 while time.monotonic()>=self.next_frame and steps<max(4,int(self.multiplier())+1) and (steps==0 or time.monotonic()-now<.008):
-                    keys=pg.key.get_pressed();focused=pg.key.get_focused();self.core.buttons={v for k,values in self.keymap.items() if focused and keys[k] for v in values}
+                    keys=pg.key.get_pressed();focused=pg.key.get_focused();self.core.buttons={v for k,values in self.keymap.items() if focused and not self.speed_popup and keys[k] for v in values}
                     if focused:self.core.buttons.update(self.controller_input())
                     # libretro pointer coordinates span the whole stacked core framebuffer, not just the bottom screen.
-                    r=self.touch_rect;mx,my=pg.mouse.get_pos();down=pg.mouse.get_pressed()[0] and focused
+                    r=self.touch_rect;mx,my=pg.mouse.get_pos();down=pg.mouse.get_pressed()[0] and focused and not self.speed_popup and not self.speed_mouse_block
                     if r and r.w>1 and r.h>1 and r.collidepoint(mx,my) and down:
                         px=(mx-r.x)/(r.w-1);py=(my-r.y)/(r.h-1)
                         if self.frame and abs(self.frame.get_width()/self.frame.get_height()-2/3)<.04:py=.5+py*.5
