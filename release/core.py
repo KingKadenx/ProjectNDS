@@ -78,6 +78,190 @@ def read_cloud_snapshot(path,digest):
     if not 0<len(data)<=MAX_STATE or hashlib.sha256(data).hexdigest()!=digest:raise ValueError('Cloud state checksum mismatch')
     return data
 
+# Google OAuth desktop client. No third-party libraries or Drive desktop app.
+# App credentials and encrypted user tokens are local, never release assets.
+GOOGLE_SCOPE='https://www.googleapis.com/auth/drive.file'
+GOOGLE_API='https://www.googleapis.com/drive/v3'
+GOOGLE_TOKEN='https://oauth2.googleapis.com/token'
+GOOGLE_FOLDER='Project NDS Cloud Saves'
+
+def google_private_dir():
+    if os.name!='nt':raise RuntimeError('Google sign-in currently supports Windows only.')
+    root=Path(os.environ.get('LOCALAPPDATA',str(Path.home()/'AppData'/'Local')))/'ProjectNDS'/'Google'
+    root.mkdir(parents=True,exist_ok=True)
+    return root
+
+def google_client_config(raw):
+    cfg=raw.get('installed') if isinstance(raw,dict) else None
+    if not isinstance(cfg,dict):raise ValueError('Choose a Google OAuth Desktop app JSON file, not a web or service-account credential.')
+    cid=cfg.get('client_id','');secret=cfg.get('client_secret','')
+    if not isinstance(cid,str) or not re.fullmatch(r'[A-Za-z0-9_-]+\.apps\.googleusercontent\.com',cid) or not isinstance(secret,str) or not secret:
+        raise ValueError('Invalid Google desktop client credentials')
+    return {'client_id':cid,'client_secret':secret}
+
+def dpapi(data,decrypt=False):
+    from ctypes import wintypes as W
+    class Blob(C.Structure):
+        _fields_=[('cbData',W.DWORD),('pbData',C.POINTER(C.c_ubyte))]
+    buf=(C.c_ubyte*len(data)).from_buffer_copy(data)
+    src=Blob(len(data),C.cast(buf,C.POINTER(C.c_ubyte)));dst=Blob()
+    crypt=C.windll.crypt32;kernel=C.windll.kernel32
+    fn=crypt.CryptUnprotectData if decrypt else crypt.CryptProtectData
+    fn.argtypes=[C.POINTER(Blob),C.c_void_p,C.c_void_p,C.c_void_p,C.c_void_p,W.DWORD,C.POINTER(Blob)];fn.restype=W.BOOL
+    kernel.LocalFree.argtypes=[C.c_void_p];kernel.LocalFree.restype=C.c_void_p
+    if not fn(C.byref(src),None,None,None,None,1,C.byref(dst)):raise OSError('Windows credential protection failed')
+    try:return C.string_at(dst.pbData,dst.cbData)
+    finally:kernel.LocalFree(C.cast(dst.pbData,C.c_void_p))
+
+class GoogleDrive:
+    def __init__(self):
+        self.root=google_private_dir();self.config_path=self.root/'desktop-client.json';self.token_path=self.root/'account.dpapi';self.token=None
+    def configured(self):return self.config_path.is_file()
+    def connected(self):return self.token_path.is_file()
+    def configure(self,path):
+        cfg=google_client_config(json.loads(Path(path).read_text(encoding='utf-8')))
+        old=self.config_path.read_bytes() if self.configured() else None
+        data=json.dumps({'installed':cfg}).encode()
+        if old!=data:
+            self.disconnect();cloud_atomic(self.config_path,data)
+    def credentials(self):
+        if not self.configured():raise RuntimeError('Import a Google Desktop OAuth client JSON first.')
+        return google_client_config(json.loads(self.config_path.read_text(encoding='utf-8')))
+    def disconnect(self):
+        self.token=None;self.token_path.unlink(missing_ok=True)
+    def store_token(self,token):
+        self.token=token;cloud_atomic(self.token_path,dpapi(json.dumps(token).encode()))
+    def read_token(self):
+        if self.token is None:
+            if not self.connected():raise RuntimeError('Sign in to Google first.')
+            self.token=json.loads(dpapi(self.token_path.read_bytes(),True))
+        return self.token
+    @staticmethod
+    def request(url,method='GET',data=None,headers=None,limit=4*1024*1024):
+        import urllib.request,urllib.error,urllib.parse
+        parsed=urllib.parse.urlsplit(url)
+        if parsed.scheme!='https' or parsed.hostname not in ('www.googleapis.com','oauth2.googleapis.com'):raise RuntimeError('Unexpected Google API URL')
+        req=urllib.request.Request(url,data=data,headers=headers or {},method=method)
+        try:
+            with urllib.request.urlopen(req,timeout=15) as response:
+                body=response.read(limit+1)
+                if len(body)>limit:raise RuntimeError('Google response exceeds size limit')
+                return body,response.headers
+        except urllib.error.HTTPError as e:
+            # Never include request URLs, tokens or authorization codes in errors.
+            raise RuntimeError('Google API HTTP '+str(e.code)+'. Check account authorization or retry.') from None
+    def token_request(self,params):
+        from urllib.parse import urlencode
+        body,_=self.request(GOOGLE_TOKEN,'POST',urlencode(params).encode(),{'Content-Type':'application/x-www-form-urlencoded'})
+        return json.loads(body)
+    def sign_in(self,cancel=None):
+        import base64,secrets,webbrowser,urllib.parse,http.server
+        cfg=self.credentials();verifier=secrets.token_urlsafe(64);state=secrets.token_urlsafe(32)
+        challenge=base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b'=').decode()
+        result={}
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self,*args):pass
+            def do_GET(self):
+                u=urllib.parse.urlsplit(self.path);q=urllib.parse.parse_qs(u.query)
+                if u.path!='/oauth2callback' or q.get('state',[''])[0]!=state:
+                    self.send_error(400,'Invalid authorization response');return
+                result['code']=q.get('code',[''])[0];result['error']=q.get('error',[''])[0]
+                self.send_response(200);self.send_header('Content-Type','text/plain; charset=utf-8');self.end_headers()
+                self.wfile.write(b'Authorization received. Return to Project NDS.')
+        with http.server.HTTPServer(('127.0.0.1',0),Handler) as server:
+            server.timeout=.5
+            redirect=f'http://127.0.0.1:{server.server_port}/oauth2callback'
+            query=urllib.parse.urlencode({'client_id':cfg['client_id'],'redirect_uri':redirect,'response_type':'code','scope':GOOGLE_SCOPE,'access_type':'offline','prompt':'consent select_account','state':state,'code_challenge':challenge,'code_challenge_method':'S256'})
+            if not webbrowser.open('https://accounts.google.com/o/oauth2/v2/auth?'+query):raise RuntimeError('Could not open your browser.')
+            deadline=time.monotonic()+180
+            while not result and time.monotonic()<deadline and not (cancel and cancel.is_set()):server.handle_request()
+        if not result.get('code') or (cancel and cancel.is_set()):raise RuntimeError('Google sign-in cancelled or expired.')
+        tok=self.token_request({**cfg,'code':result['code'],'code_verifier':verifier,'redirect_uri':redirect,'grant_type':'authorization_code'})
+        if not tok.get('refresh_token'):raise RuntimeError('Google did not grant persistent access. Try signing in again.')
+        if GOOGLE_SCOPE not in tok.get('scope',GOOGLE_SCOPE).split():raise RuntimeError('Google Drive permission was not granted.')
+        tok['expires_at']=time.time()+int(tok.get('expires_in',3600))
+        self.token=tok
+        user=self.about()
+        tok['account']=user
+        if cancel and cancel.is_set():raise RuntimeError('Google sign-in cancelled.')
+        self.store_token(tok)
+        return user
+    def access_token(self):
+        tok=self.read_token()
+        if tok.get('expires_at',0)>time.time()+60 and tok.get('access_token'):return tok['access_token']
+        fresh=self.token_request({**self.credentials(),'refresh_token':tok['refresh_token'],'grant_type':'refresh_token'})
+        tok.update(fresh);tok['expires_at']=time.time()+int(fresh.get('expires_in',3600));self.store_token(tok)
+        return tok['access_token']
+    def api(self,path,params=None,method='GET',payload=None,limit=4*1024*1024,raw=False):
+        from urllib.parse import urlencode
+        url=GOOGLE_API+path+('?' + urlencode(params) if params else '')
+        headers={'Authorization':'Bearer '+self.access_token()}
+        data=None
+        if payload is not None:data=json.dumps(payload).encode();headers['Content-Type']='application/json'
+        body,_=self.request(url,method,data,headers,limit)
+        return body if raw else json.loads(body)
+    def about(self):
+        user=self.api('/about',{'fields':'user(displayName,emailAddress,permissionId)'})['user']
+        if not user.get('permissionId'):raise RuntimeError('Could not identify Google Drive account')
+        return user
+    def files(self,q,fields='id,name'):
+        result=[];page=None
+        while True:
+            params={'q':q,'fields':'nextPageToken,files('+fields+')','pageSize':1000,'spaces':'drive'}
+            if page:params['pageToken']=page
+            reply=self.api('/files',params);result.extend(reply.get('files',[]));page=reply.get('nextPageToken')
+            if not page:return result
+    def folders(self):
+        folders=self.files("trashed = false and mimeType = 'application/vnd.google-apps.folder' and appProperties has { key='projectnds' and value='cloud-v1' }")
+        if not folders:
+            folders=[self.api('/files',{'fields':'id,name'},'POST',{'name':GOOGLE_FOLDER,'mimeType':'application/vnd.google-apps.folder','appProperties':{'projectnds':'cloud-v1'}})]
+        return sorted(f['id'] for f in folders)
+    def upload(self,folder,name,data):
+        from urllib.parse import urlsplit
+        headers={'Authorization':'Bearer '+self.access_token(),'Content-Type':'application/json','X-Upload-Content-Type':'application/gzip','X-Upload-Content-Length':str(len(data))}
+        meta=json.dumps({'name':name,'parents':[folder],'mimeType':'application/gzip'}).encode()
+        _,reply=self.request('https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id','POST',meta,headers)
+        url=reply.get('Location','');parsed=urlsplit(url)
+        if parsed.scheme!='https' or parsed.hostname!='www.googleapis.com':raise RuntimeError('Unexpected Google upload endpoint')
+        self.request(url,'PUT',data,{'Authorization':'Bearer '+self.access_token(),'Content-Type':'application/gzip','Content-Length':str(len(data))})
+    def sync(self,core,import_remote=True):
+        # Reuse the immutable snapshot logic through an account-isolated local cache.
+        from urllib.parse import quote
+        user=self.about();account=hashlib.sha256(user['permissionId'].encode()).hexdigest()
+        client=hashlib.sha256(self.credentials()['client_id'].encode()).hexdigest()
+        cache=core.root/'google_cloud_cache'/client/account;cache.mkdir(parents=True,exist_ok=True)
+        target,_=core.cloud_paths(cache)
+        prefix=core.rom_digest+'-'+core.cloud_core_digest+'-'
+        folders=self.folders();remote={}
+        for folder in folders:
+            for item in self.files("'"+folder+"' in parents and trashed = false and name contains '"+prefix+"'",'id,name,size'):
+                name=item['name']
+                if name.startswith(prefix) and CLOUD_NAME.fullmatch(name[len(prefix):]):remote[name[len(prefix):]]=item
+        if import_remote:
+            by_slot={}
+            for name,item in remote.items():
+                m=CLOUD_NAME.fullmatch(name);by_slot.setdefault(int(m.group(2)),[]).append((int(m.group(1)),name,item))
+            for slot,items in by_slot.items():
+                local=core.state_file(slot);stamp=local.stat().st_mtime_ns if local.is_file() else -1
+                for created,name,item in sorted(items,reverse=True):
+                    if created<=stamp:break
+                    dest=target/name;digest=CLOUD_NAME.fullmatch(name).group(3)
+                    try:
+                        if not dest.exists():
+                            data=self.api('/files/'+quote(item['id'],safe=''),{'alt':'media'},limit=MAX_STATE+1024*1024,raw=True)
+                            cloud_atomic(dest,data)
+                        read_cloud_snapshot(dest,digest);break
+                    except (OSError,ValueError,EOFError):
+                        dest.unlink(missing_ok=True)
+        _,imported=core.sync_cloud(cache,import_remote=import_remote)
+        uploaded=0
+        for file in target.iterdir():
+            m=CLOUD_NAME.fullmatch(file.name)
+            if not m or not file.is_file() or file.name in remote:continue
+            read_cloud_snapshot(file,m.group(3))
+            self.upload(folders[0],prefix+file.name,file.read_bytes());uploaded+=1
+        return uploaded,imported
+
 class Core:
     def __init__(self, path, root, overrides=None):
         self.root=Path(root).resolve(); self.path=Path(path).resolve()
