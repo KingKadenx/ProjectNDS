@@ -136,7 +136,7 @@ from tkinter import filedialog
 import pygame as pg
 import numpy as np
 from core import Core
-from settings import Settings,read_config,save_config,core_locked,LAYOUTS
+from settings import Settings,read_config,save_config,core_locked,LAYOUTS,section_defaults
 ROOT=Path(__file__).resolve().parent
 IDS={'B':0,'Y':1,'Select':2,'Start':3,'Up':4,'Down':5,'Left':6,'Right':7,'A':8,'X':9,'L':10,'R':11}
 
@@ -254,6 +254,42 @@ class App:
         if key=='title':self.update_title()
         if key=='ui_scale':self.refresh_ui()
         if key in ('muted','mute_unfocused','audio_fast'):self.sync_audio()
+        save_config(ROOT,self.theme)
+    def restore_section(self,section):
+        defaults=section_defaults(section)
+        # Restore the whole page together so settings are saved once and runtime
+        # side effects (especially window resizing) are not repeated per field.
+        if section=='Core options':
+            preserved={}
+            if self.core:
+                for key,d in self.core.option_defs.items():
+                    if core_locked(key,d):
+                        if key in self.theme['core_options']:preserved[key]=self.theme['core_options'][key]
+                        continue
+                    self.core.set_option(key,d['default'])
+                    self.core.overrides.pop(key,None)
+            self.theme['core_options']=preserved
+        else:
+            if section=='Display':
+                # Match first-run HiDPI defaults instead of shrinking a 4K window.
+                desktops=pg.display.get_desktop_sizes()
+                dw,dh=desktops[0] if desktops else (1920,1080)
+                if dh>=1800:
+                    factor=min(2.,dh/1080)
+                    defaults['window_width']=min(round(900*factor),dw-100)
+                    defaults['window_height']=min(round(800*factor),dh-120)
+            self.theme.update(defaults)
+            if section=='Controls':self.rebind()
+            elif section=='Audio':
+                if self.sound:self.sound.set_volume(self.theme['volume'])
+                self.sync_audio()
+            elif section=='Display':
+                self.layout=self.theme['layout']
+                if not self.full:self.screen=pg.display.set_mode((self.theme['window_width'],self.theme['window_height']),pg.RESIZABLE)
+                self.refresh_ui()
+            elif section=='Emulation':
+                self.fast=False;self.next_frame=time.monotonic();self.sync_audio()
+            elif section=='Appearance':self.update_title()
         save_config(ROOT,self.theme)
     def apply_core_option(self,key,value):
         if core_locked(key,self.core.option_defs[key]):raise ValueError('Option controlled by the frontend')
