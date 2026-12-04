@@ -50,11 +50,12 @@ class Settings:
         self.wheel_tag='ProjectNDSSettingsWheel'+str(id(self))
         for sequence in ('<MouseWheel>','<Button-4>','<Button-5>'):
             self.win.bind_class(self.wheel_tag,sequence,self.scroll_content)
+        self.win.bind_class(self.wheel_tag,'<KeyPress>',self.on_key)
         for title in ('Audio','Controls','Display','Emulation','Appearance','Core options'):
             outer=ttk.Frame(self.book);self.book.add(outer,text=title)
             canvas=tk.Canvas(outer,highlightthickness=0);scroll=ttk.Scrollbar(outer,orient='vertical',command=canvas.yview);canvas.configure(yscrollcommand=scroll.set)
             scroll.pack(side='right',fill='y');canvas.pack(side='left',fill='both',expand=True);inner=ttk.Frame(canvas,padding=self.px(12));wid=canvas.create_window((0,0),window=inner,anchor='nw');inner.bind('<Configure>',lambda e,c=canvas:c.configure(scrollregion=c.bbox('all')));canvas.bind('<Configure>',lambda e,c=canvas,w=wid:c.itemconfigure(w,width=e.width));inner.columnconfigure(1,weight=1);self.tabs[title]=inner;self.canvases[title]=canvas
-        self.build();footer=ttk.Frame(self.win,padding=(self.px(12),0,self.px(12),self.px(12)));footer.pack(fill='x');ttk.Label(footer,textvariable=self.note,wraplength=self.px(580)).pack(side='left',fill='x',expand=True);ttk.Button(footer,text='Close',command=self.close).pack(side='right');self.win.bind('<KeyPress>',self.on_key);self.install_wheel_bindings(self.win)
+        self.build();footer=ttk.Frame(self.win,padding=(self.px(12),0,self.px(12),self.px(12)));footer.pack(fill='x');ttk.Label(footer,textvariable=self.note,wraplength=self.px(580)).pack(side='left',fill='x',expand=True);ttk.Button(footer,text='Close',command=self.close).pack(side='right');self.install_wheel_bindings(self.win)
     def install_wheel_bindings(self,widget):
         # Run before widget class bindings so scrolling over a combobox does not change it.
         tags=widget.bindtags()
@@ -79,6 +80,7 @@ class Settings:
         return 'break'
     def close(self):
         for sequence in ('<MouseWheel>','<Button-4>','<Button-5>'):self.win.unbind_class(self.wheel_tag,sequence)
+        self.win.unbind_class(self.wheel_tag,'<KeyPress>')
         self.win.destroy();self.app.settings=None
     def changed(self,key,value):
         try:self.app.apply_setting(key,value);self.note.set('Applied and saved: '+key)
