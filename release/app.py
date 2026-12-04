@@ -926,12 +926,12 @@ class App:
                     if rendered is None:
                         fn=pg.transform.smoothscale if mode=='linear' else pg.transform.scale
                         rendered=fn(source,size)
-                        if angle%360:rendered=pg.transform.rotate(rendered,angle)
+                        if angle%360:rendered=pg.transform.rotate(rendered.convert_alpha(),angle)
                         if len(self.scaled_cache)>=8:self.scaled_cache.clear()
                         self.scaled_cache[key]=rendered
                 else:
                     rendered=pg.Surface(size);rendered.fill(self.theme['panel'])
-                    if angle%360:rendered=pg.transform.rotate(rendered,angle)
+                    if angle%360:rendered=pg.transform.rotate(rendered.convert_alpha(),angle)
                 self.screen.blit(rendered,rendered.get_rect(center=(round(cx),round(cy))))
         finally:self.screen.set_clip(old_clip)
     def layout_handles(self,geometry):
@@ -1167,7 +1167,9 @@ class App:
     def run(self):
         self.tk.update_idletasks()
         self.draw()
-        self.focus_on_launch();next_draw=0.
+        self.focus_on_launch()
+        if not self.full:restore_window_position(self.theme.get('window_position'))
+        next_draw=0.
         while self.running:
             self.tk.update();self.poll_jobs()
             events=pg.event.get()
