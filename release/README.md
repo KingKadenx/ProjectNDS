@@ -37,6 +37,10 @@ Linux x86-64 developer setup (untested GUI): `python3 -m venv .venv`, `source .v
 
 The toolbar also exposes these actions plus Reset. Saves are raw cartridge save RAM (`saves/*.srm`) written atomically, periodically and on a clean exit. Use the game's normal Save command and exit normally. Each save name contains the ROM SHA-256 prefix, preventing ROM hacks with different content from accidentally sharing the same save. State files live in `states/`; state load may rewind in-game save RAM. Back up your files first. State compatibility between core versions is not promised. A save with a conflicting size is preserved rather than overwritten. This is not a save converter.
 
+## Controller touchscreen
+
+With a mapped dual-stick controller connected, the left stick and D-pad send Nintendo DS directional buttons. The right stick moves a virtual stylus on the touch display; click R3 to tap or hold it while moving to drag. Settings → Controls allows disabling the stylus, adjusting its speed/dead zone, and rebinding Stylus tap with Record. The cursor is independent of the Windows mouse and follows rotated/custom layouts. SDL controller mappings identify the actual stick axes and R3; unrecognized six-axis devices may need a supported SDL controller mapping.
+
 ## Customization
 
 - `theme.json`: title/subtitle, palette, screen spacing, initial window size, scaling filter, key mappings, volume, and initial core option overrides. Change colors/text/key bindings and press **F12** while running. Window size and audio/core options apply when the relevant window or game is restarted. JSON must remain valid.
