@@ -178,11 +178,19 @@ def pixels(frame):
     return pg.image.frombytes(rgb.tobytes(),(w,h),'RGB')
 
 class Audio:
+    # Use complete SDL mixer blocks: a 546-frame (~1/60 s) Sound can
+    # otherwise finish partway through a 512-frame device callback.
+    MIXER_BLOCK=512
+    CHUNK_FRAMES=1024
+    PRIME_CHUNKS=3
+    MAX_CHUNKS=8
     def __init__(self,rate,volume):
         self.buffer=bytearray();self.enabled=False;self.silent=False;self.rate=int(round(rate));self.volume=volume;self.speed=1.;self.phase=0.
+        self.chunk_bytes=self.CHUNK_FRAMES*4
+        self.primed=False;self.underruns=0;self.overruns=0
         try:
             if pg.mixer.get_init():pg.mixer.quit()
-            pg.mixer.init(frequency=self.rate,size=-16,channels=2,buffer=512,allowedchanges=0)
+            pg.mixer.init(frequency=self.rate,size=-16,channels=2,buffer=self.MIXER_BLOCK,allowedchanges=0)
             self.channel=pg.mixer.Channel(0);self.channel.set_volume(volume);self.enabled=True
         except pg.error:pass
     def feed(self,data):
@@ -195,15 +203,33 @@ class Audio:
             else:data=b''
         self.buffer.extend(data)
         self.pump()
+    def next_sound(self):
+        n=self.chunk_bytes
+        sound=pg.mixer.Sound(buffer=bytes(self.buffer[:n]))
+        del self.buffer[:n]
+        return sound
     def pump(self):
         if not self.enabled or self.silent:return
-        n=max(1,self.rate//60)*4
-        if len(self.buffer)>=n:
-            if not self.channel.get_busy():self.channel.play(pg.mixer.Sound(buffer=bytes(self.buffer[:n])));del self.buffer[:n]
-            elif self.channel.get_queue() is None:self.channel.queue(pg.mixer.Sound(buffer=bytes(self.buffer[:n])));del self.buffer[:n]
-            if len(self.buffer)>n*6:del self.buffer[:-n*2]
+        n=self.chunk_bytes
+        busy=self.channel.get_busy()
+        if not busy:
+            if self.primed:self.underruns+=1;self.primed=False
+            # Prime enough audio before starting or recovering from a gap.
+            # Immediately queue the second chunk; do not wait another frame.
+            if len(self.buffer)<n*self.PRIME_CHUNKS:return
+            self.channel.play(self.next_sound())
+            self.channel.queue(self.next_sound())
+            self.primed=True
+        elif self.channel.get_queue() is None and len(self.buffer)>=n:
+            self.channel.queue(self.next_sound())
+        # Bound latency if emulation produces data faster than the device.
+        # Drop only whole stereo blocks, preserving channel/sample alignment.
+        if len(self.buffer)>n*self.MAX_CHUNKS:
+            excess=(len(self.buffer)//n-self.PRIME_CHUNKS)*n
+            del self.buffer[:excess]
+            self.overruns+=1
     def set_speed(self,speed):
-        if self.speed!=speed:self.clear();self.speed=speed;self.phase=0.
+        if self.speed!=speed:self.clear();self.speed=speed
     def set_silent(self,silent):
         if silent and not self.silent:self.clear()
         self.silent=silent
@@ -211,7 +237,7 @@ class Audio:
         self.volume=volume
         if self.enabled:self.channel.set_volume(volume)
     def clear(self):
-        self.buffer.clear()
+        self.buffer.clear();self.phase=0.;self.primed=False
         if self.enabled:self.channel.stop()
 
 class App:
@@ -368,7 +394,7 @@ class App:
         if core_locked(key,self.core.option_defs[key]):raise ValueError('Option controlled by the frontend')
         self.core.set_option(key,value);self.theme['core_options'][key]=value;save_config(ROOT,self.theme)
     def sync_audio(self):
-        if self.sound:self.sound.set_speed(self.multiplier());self.sound.set_silent(self.theme['muted'] or (self.theme['mute_unfocused'] and not pg.key.get_focused()) or (not self.theme['audio_fast'] and self.multiplier()!=1) or self.paused or self.restoring)
+        if self.sound:self.sound.set_speed(self.multiplier());self.sound.set_silent(self.theme['muted'] or ((self.theme['mute_unfocused'] or self.theme['pause_unfocused']) and not pg.key.get_focused()) or (not self.theme['audio_fast'] and self.multiplier()!=1) or self.paused or self.restoring)
     def multiplier(self):return self.theme['fast_speed'] if self.fast else 1.
     def sync_joysticks(self):
         try:
