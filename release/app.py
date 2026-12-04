@@ -874,6 +874,163 @@ class App:
         if self.layout_edit:self.draw_layout_editor()
         if self.speed_popup:self.draw_speed_popup()
         pg.display.flip()
+    def default_custom_layout(self):
+        area=self.layout_area
+        if area is None:return [[.5,.25,.5,.375,0],[.5,.75,.5,.375,0]]
+        unit=max(1,min(area.w,area.h));w=max(1,min(area.w,area.h*.63));h=w*.75
+        defaults=[layout_encode((area.centerx,area.top+area.h*f,w,h,0),area) for f in (.25,.75)]
+        for i,r in self.preset_rects.items():
+            defaults[i]=layout_encode((r.centerx,r.centery,r.w,r.h,0),area)
+        return defaults
+    def begin_layout_edit(self):
+        if self.layout_edit:return
+        if self.frame is not None and (abs(self.frame.get_width()/self.frame.get_height()-2/3)>=.04 or self.frame.get_height()%2):
+            self.msg('Custom layout requires the standard stacked DS framebuffer.');return
+        self.close_speed_popup()
+        saved=self.theme.get('custom_layout') if self.layout=='custom' else None
+        self.layout_draft=[list(item) for item in (saved or self.default_custom_layout())]
+        self.layout_edit=True;self.layout_selected=0;self.layout_drag=None
+        self.msg('Layout editor: drag screens or handles; Enter to save, Escape to cancel.')
+        self.draw()
+    def finish_layout_edit(self,commit=True):
+        if not self.layout_edit:return
+        if commit:
+            config=validate_custom_layout(self.layout_draft)
+            if config is None:self.msg('Invalid custom layout.');return
+            self.theme['custom_layout']=config;self.theme['layout']='custom';self.layout='custom'
+            try:save_config(ROOT,self.theme)
+            except OSError as e:self.msg('Layout save failed: '+str(e))
+            else:self.msg('Custom layout saved.')
+            if self.settings:
+                for refresh in self.settings.value_refresh.get('layout',()):refresh()
+        else:self.msg('Layout edit cancelled.')
+        self.layout_edit=False;self.layout_draft=None;self.layout_drag=None
+        self.draw()
+    def draw_custom_layout(self,area):
+        config=self.layout_draft if self.layout_edit else self.theme.get('custom_layout')
+        if not config:config=self.default_custom_layout()
+        self.custom_geometry=[layout_fit(item,area) for item in config]
+        sources=None
+        if self.frame is not None:
+            sw,sh=self.frame.get_size()
+            sources=[self.frame.subsurface((0,i*sh//2,sw,sh//2)) for i in range(2)]
+        old_clip=self.screen.get_clip();self.screen.set_clip(area)
+        try:
+            order=[1-self.layout_selected,self.layout_selected] if self.layout_edit else [0,1]
+            for i in order:
+                cx,cy,w,h,angle=self.custom_geometry[i];size=(max(1,round(w)),max(1,round(h)))
+                if sources:
+                    source=sources[i];mode=self.theme.get('screen_filter')
+                    key=('custom',i,size,round(angle,3),mode)
+                    rendered=self.scaled_cache.get(key)
+                    if rendered is None:
+                        fn=pg.transform.smoothscale if mode=='linear' else pg.transform.scale
+                        rendered=fn(source,size)
+                        if angle%360:rendered=pg.transform.rotate(rendered,angle)
+                        if len(self.scaled_cache)>=8:self.scaled_cache.clear()
+                        self.scaled_cache[key]=rendered
+                else:
+                    rendered=pg.Surface(size);rendered.fill(self.theme['panel'])
+                    if angle%360:rendered=pg.transform.rotate(rendered,angle)
+                self.screen.blit(rendered,rendered.get_rect(center=(round(cx),round(cy))))
+        finally:self.screen.set_clip(old_clip)
+    def layout_handles(self,geometry):
+        cx,cy,w,h,a=geometry
+        def point(x,y):
+            dx,dy=layout_world(x,y,a);return round(cx+dx),round(cy+dy)
+        return [point(x*w/2,y*h/2) for x,y in ((-1,-1),(1,-1),(1,1),(-1,1))],point(0,-h/2)
+    def draw_layout_editor(self):
+        p=self.px;area=self.layout_area
+        if area is None or len(self.custom_geometry)!=2:return
+        for i,geometry in enumerate(self.custom_geometry):
+            corners,rotate=self.layout_handles(geometry);selected=i==self.layout_selected
+            color='#2785DE' if selected else '#A4B1C4'
+            pg.draw.lines(self.screen,color,True,corners,p(2) if selected else p(1))
+            cx,cy,w,h,a=geometry
+            tag=self.small.render(('TOP' if i==0 else 'TOUCH')+f'  {a:g}°',True,'#FFFFFF','#1C2430')
+            self.screen.blit(tag,tag.get_rect(center=(round(cx),round(cy))))
+            if selected:
+                for point in corners:
+                    r=pg.Rect(0,0,p(10),p(10));r.center=point;pg.draw.rect(self.screen,'#E7EDF7',r,border_radius=p(2));pg.draw.rect(self.screen,color,r,p(1),border_radius=p(2))
+                pg.draw.circle(self.screen,'#E7EDF7',rotate,p(8));pg.draw.circle(self.screen,color,rotate,p(8),p(2))
+        W,H=self.screen.get_size();bar=pg.Rect(p(12),max(0,H-p(48)),max(1,W-p(24)),p(39))
+        pg.draw.rect(self.screen,'#1C2430',bar,border_radius=p(7))
+        x=bar.right-p(7)
+        for name,attr in (('Done','layout_done_rect'),('Cancel','layout_cancel_rect'),('Reset','layout_reset_rect')):
+            text=self.small.render(name,True,'#E7EDF7');w=text.get_width()+p(18);r=pg.Rect(x-w,bar.y+p(5),w,bar.h-p(10));x=r.left-p(5)
+            pg.draw.rect(self.screen,'#2785DE' if name=='Done' else '#293342',r,border_radius=p(4))
+            self.screen.blit(text,text.get_rect(center=r.center));setattr(self,attr,r)
+        hint='Drag: move · corners: resize · round handle: rotate · Shift: stretch'
+        text=self.small.render(hint,True,'#A4B1C4')
+        if text.get_width()>x-bar.x-p(12):text=self.small.render('Drag / resize / rotate',True,'#A4B1C4')
+        if text.get_width()<x-bar.x:self.screen.blit(text,(bar.x+p(8),bar.centery-text.get_height()//2))
+    def update_layout_drag(self,pos,stretch=False):
+        import math
+        if self.layout_drag is None or self.layout_area is None:return
+        kind,i,start,original=self.layout_drag;cx,cy,w,h,a=original
+        dx,dy=pos[0]-start[0],pos[1]-start[1]
+        if kind=='move':geometry=(cx+dx,cy+dy,w,h,a)
+        elif kind=='rotate':
+            before=math.atan2(start[1]-cy,start[0]-cx);after=math.atan2(pos[1]-cy,pos[0]-cx)
+            angle=(a-math.degrees(after-before))%360
+            if stretch:angle=round(angle/15)*15%360
+            geometry=(cx,cy,w,h,round(angle,1))
+        else:
+            ox,oy=layout_local(start[0]-cx,start[1]-cy,a)
+            nx,ny=layout_local(pos[0]-cx,pos[1]-cy,a)
+            if stretch:
+                nw=max(self.px(28),2*abs(nx));nh=max(self.px(21),2*abs(ny))
+            else:
+                scale=max(.05,(nx*ox+ny*oy)/max(1,ox*ox+oy*oy))
+                scale=max(scale,self.px(28)/max(1,w),self.px(21)/max(1,h));nw=w*scale;nh=h*scale
+            geometry=(cx,cy,nw,nh,a)
+        area=self.layout_area
+        item=layout_encode(geometry,area)
+        self.layout_draft[i]=layout_encode(layout_fit(item,area),area)
+    def layout_event(self,e):
+        if e.type==pg.MOUSEBUTTONUP and e.button==1 and self.layout_mouse_block:
+            if self.layout_edit and self.layout_drag:self.update_layout_drag(e.pos,bool(pg.key.get_mods()&pg.KMOD_SHIFT))
+            self.layout_drag=None;self.layout_mouse_block=False;return True
+        if not self.layout_edit:return False
+        if e.type==pg.WINDOWFOCUSLOST:self.layout_drag=None;self.layout_mouse_block=False;return False
+        if e.type==pg.KEYDOWN:
+            if e.key==pg.K_ESCAPE:self.finish_layout_edit(False)
+            elif e.key in (pg.K_RETURN,pg.K_KP_ENTER):self.finish_layout_edit()
+            elif e.key==pg.K_TAB:self.layout_selected=1-self.layout_selected
+            elif e.key in (pg.K_LEFT,pg.K_RIGHT,pg.K_UP,pg.K_DOWN) and len(self.custom_geometry)==2:
+                i=self.layout_selected;cx,cy,w,h,a=self.custom_geometry[i]
+                dx=(int(e.key==pg.K_RIGHT)-int(e.key==pg.K_LEFT))*self.px(1)
+                dy=(int(e.key==pg.K_DOWN)-int(e.key==pg.K_UP))*self.px(1)
+                area=self.layout_area;self.layout_draft[i]=layout_encode(layout_fit(layout_encode((cx+dx,cy+dy,w,h,a),area),area),area)
+            return True
+        if e.type==pg.MOUSEBUTTONDOWN and e.button in (1,3):
+            if e.button==1:self.layout_mouse_block=True
+            if any(name=='Layout' and r.collidepoint(e.pos) for r,name in self.rects) or self.layout_done_rect and self.layout_done_rect.collidepoint(e.pos):self.finish_layout_edit();return True
+            if self.layout_cancel_rect and self.layout_cancel_rect.collidepoint(e.pos):self.finish_layout_edit(False);return True
+            if self.layout_reset_rect and self.layout_reset_rect.collidepoint(e.pos):
+                area=self.layout_area;w=max(1,min(area.w,area.h*.63));h=w*.75
+                self.layout_draft=[layout_encode((area.centerx,area.top+area.h*f,w,h,0),area) for f in (.25,.75)];return True
+            if len(self.custom_geometry)!=2:return True
+            if e.button==3:
+                for i in (self.layout_selected,1-self.layout_selected):
+                    if layout_uv(self.custom_geometry[i],e.pos) is not None:
+                        self.layout_selected=i;g=list(self.custom_geometry[i]);g[4]=(g[4]+90)%360
+                        self.layout_draft[i]=layout_encode(layout_fit(layout_encode(g,self.layout_area),self.layout_area),self.layout_area);break
+                return True
+            i=self.layout_selected;g=self.custom_geometry[i];corners,rotate=self.layout_handles(g)
+            def near(point):return (point[0]-e.pos[0])**2+(point[1]-e.pos[1])**2<=self.px(12)**2
+            kind='rotate' if near(rotate) else 'resize' if any(near(point) for point in corners) else None
+            if kind is None:
+                for j in (i,1-i):
+                    if layout_uv(self.custom_geometry[j],e.pos) is not None:i=j;g=self.custom_geometry[j];kind='move';break
+            if kind:self.layout_selected=i;self.layout_drag=(kind,i,e.pos,g)
+            return True
+        if e.type==pg.MOUSEMOTION and self.layout_drag:
+            self.update_layout_drag(e.pos,bool(pg.key.get_mods()&pg.KMOD_SHIFT));return True
+        if e.type==pg.MOUSEWHEEL and len(self.custom_geometry)==2:
+            i=self.layout_selected;g=list(self.custom_geometry[i]);g[4]=(g[4]+e.y*5)%360
+            self.layout_draft[i]=layout_encode(layout_fit(layout_encode(g,self.layout_area),self.layout_area),self.layout_area);return True
+        return False
     def speed_geometry(self):
         p=self.px;W,H=self.screen.get_size()
         anchor=next((r for r,name in self.rects if name=='Speed'),None)
