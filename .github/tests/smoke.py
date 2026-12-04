@@ -55,6 +55,13 @@ try:
         win.refresh_binding_conflicts()
         assert win.conflict_colors['x']!=win.conflict_colors['f1']
         assert win.binding_widgets['keys','A'][0].cget('background')==win.binding_widgets['keys','B'][0].cget('background')
+        win.show_page('Appearance');root.update()
+        assert len(win.color_swatches)==5
+        for key,(canvas,shape) in win.color_swatches.items():assert canvas.itemcget(shape,'fill')==theme[key]
+        theme['accent']='#FF258F'
+        for refresh in win.value_refresh['accent']:refresh()
+        canvas,shape=win.color_swatches['accent'];assert canvas.itemcget(shape,'fill')=='#FF258F'
+        win.restore_defaults('Appearance');assert canvas.itemcget(shape,'fill')==DEFAULTS['accent']
         win.show_page('Audio');root.update()
         out,begin,finish,cancel=win.numeric_editors['volume']
         begin();out.delete(0,'end');out.insert(0,'37');finish()
@@ -245,7 +252,7 @@ with tempfile.TemporaryDirectory() as d:
     ns_resume={'Path':Path,'time':time,'ROOT':root_path,'save_config':lambda *a:None}
     exec(compile(ast.Module(body=[resume],type_ignores=[]),'resume-test','exec'),ns_resume)
     app=SimpleNamespace(theme={'last_rom':str(rom),'state_slot':1},rom=rom,sound=None,
-        load=lambda p:calls.append(p) or True,msg=lambda m:None,
+        load=lambda p,after=None:(calls.append(p),after() if after else None)[0] or True,msg=lambda m:None,
         core=SimpleNamespace(resume_latest_state=lambda:calls.append('state') or 4))
     ns_resume['resume_on_startup'](app)
     assert calls==[rom,'state'] and app.theme['state_slot']==4
@@ -292,6 +299,28 @@ with tempfile.TemporaryDirectory() as d:
     assert c.latest_state_slot() is None
     c.state_file(1).write_bytes(b'manual')
     assert c.latest_state_slot()==1 and private.read_bytes()==b'private'
+# The save button captures bytes on the calling thread and only writes them on
+# the disk executor. The cloud job receives the exact immutable snapshot.
+from concurrent.futures import ThreadPoolExecutor
+from core import atomic
+save_method=next(n for n in app_class.body if isinstance(n,ast.FunctionDef) and n.name=='save_state_async')
+ns_save={'atomic':atomic}
+exec(compile(ast.Module(body=[save_method],type_ignores=[]),'async-save-test','exec'),ns_save)
+with tempfile.TemporaryDirectory() as d, ThreadPoolExecutor(max_workers=1) as disk, ThreadPoolExecutor(max_workers=1) as io:
+    import threading
+    target=Path(d)/'game.state';main_thread=threading.get_ident();seen=[]
+    def capture():
+        assert threading.get_ident()==main_thread
+        return b'exact frame'
+    def queue(slot,data,stamp):
+        assert threading.get_ident()!=main_thread
+        seen.append((slot,data,stamp))
+    core=SimpleNamespace(state_file=lambda slot:target,capture_state=capture,queue_cloud_state=queue)
+    app=SimpleNamespace(job=None,core=core,theme={'state_slot':1,'cloud_enabled':True},disk=disk,io=io,pending=[],msg=lambda m:None,cloud_work=lambda *args:'uploaded')
+    ns_save['save_state_async'](app)
+    for f,label in app.pending:f.result()
+    assert target.read_bytes()==b'exact frame'
+    assert seen[0][:2]==(1,b'exact frame')
 startup=source.split("if __name__=='__main__' and os.environ.get('PROJECTNDS_STARTUP_CHECKED')",1)[0]
 ns={}
 exec(compile(startup,'startup-test','exec'),ns)
