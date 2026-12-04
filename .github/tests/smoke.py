@@ -149,7 +149,7 @@ exec(compile(ast.Module(body=[toolbar],type_ignores=[]),'toolbar-test','exec'),n
 fake_toolbar=SimpleNamespace(px=lambda n:n,button_width=lambda name:len(name)*7+22)
 for width in (480,900,1920,3840):
     rows=ns_toolbar['toolbar_rows'](fake_toolbar,width)
-    assert [name for row,total in rows for name,w in row]==['Open','Pause','Reset','Layout','Fullscreen','Speed','Save state','Load state','Settings']
+    assert [name for row,total in rows for name,w in row]==['Open','Pause','Reset','Layout','Fullscreen','Speed','Save state','Load state','Settings','Update']
     for row,total in rows:
         assert total==sum(w for name,w in row)+6*(len(row)-1)
         assert total<=width-36
@@ -179,6 +179,39 @@ with tempfile.TemporaryDirectory() as d:
     ns_resume['resume_on_startup'](app)
     assert calls==[]
 
+# The in-app updater must leave running sessions alone when no update exists,
+# and only restart once a verified update and private checkpoint are ready.
+update=next(n for n in app_class.body if isinstance(n,ast.FunctionDef) and n.name=='update_now')
+with tempfile.TemporaryDirectory() as d:
+    root_path=Path(d);(root_path/'VERSION').write_text('0.2.11')
+    checkpoint=root_path/'private.state'
+    available=[None];applied=[];messages=[]
+    def apply_update(root,info):
+        applied.append(info)
+        if info[0]=='fail':raise RuntimeError('download failed')
+        return True
+    ns_update={'Path':Path,'ROOT':root_path,'time':time,'pg':SimpleNamespace(event=SimpleNamespace(pump=lambda:None)),
+        '_ensure_update_lock':lambda r:True,'_find_update':lambda r:available[0],
+        '_apply_available_update':apply_update}
+    exec(compile(ast.Module(body=[update],type_ignores=[]),'update-test','exec'),ns_update)
+    core=SimpleNamespace(update_checkpoint=lambda t:checkpoint,state=lambda **kw:checkpoint.write_bytes(b'checkpoint'))
+    app=SimpleNamespace(update_busy=False,paused=False,fast=True,full=True,running=True,restart_args=None,
+        core=core,rom=root_path/'game.nds',sound=None,sync_audio=lambda:None,draw=lambda:None,msg=messages.append)
+    ns_update['update_now'](app)
+    assert app.running and not app.paused and not checkpoint.exists() and not applied
+    available[0]=('fail',{},'')
+    ns_update['update_now'](app)
+    assert app.running and not app.paused and not checkpoint.exists() and app.restart_args is None
+    available[0]=('0.2.12',{},'')
+    ns_update['update_now'](app)
+    assert not app.running and checkpoint.exists() and app.restart_args[0]=='--after-update'
+    assert app.restart_args[1]==str(app.rom) and app.restart_args[3:]==['0','1','1']
+with tempfile.TemporaryDirectory() as d:
+    c=Core.__new__(Core);c.statepath=Path(d)/'game.state'
+    private=c.update_checkpoint('a'*32);private.write_bytes(b'private')
+    assert c.latest_state_slot() is None
+    c.state_file(1).write_bytes(b'manual')
+    assert c.latest_state_slot()==1 and private.read_bytes()==b'private'
 startup=source.split("if __name__=='__main__' and os.environ.get('PROJECTNDS_STARTUP_CHECKED')",1)[0]
 ns={}
 exec(compile(startup,'startup-test','exec'),ns)
