@@ -41,6 +41,10 @@ The toolbar also exposes these actions plus Reset. Saves are raw cartridge save 
 
 With a mapped dual-stick controller connected, the left stick and D-pad send Nintendo DS directional buttons. The right stick moves a virtual stylus on the touch display; click R3 to tap or hold it while moving to drag. Settings → Controls allows disabling the stylus, adjusting its speed/dead zone, and rebinding Stylus tap with Record. The cursor is independent of the Windows mouse and follows rotated/custom layouts. SDL controller mappings identify the actual stick axes and R3; unrecognized six-axis devices may need a supported SDL controller mapping.
 
+### DualSense touchpad halves
+
+Controller mappings include Touchpad Left and Touchpad Right, which respond to finger contact without pressing the physical button. A finger stays assigned to its initial half until lifted; quick taps are retained for input polling. Touchpad Click remains a separate physical button when SDL exposes it. Use Record to capture a half, or select its name directly. To assign the physical click, select Touchpad Click from the dropdown. If Bluetooth contact events do not register, enable Bluetooth touchpad support under Controls and restart; this can temporarily affect other DirectInput games until the controller is power-cycled. USB is a useful alternative. Virtual Xbox controllers may not expose touchpad data.
+
 ## Customization
 
 - `theme.json`: title/subtitle, palette, screen spacing, initial window size, scaling filter, key mappings, volume, and initial core option overrides. Change colors/text/key bindings and press **F12** while running. Window size and audio/core options apply when the relevant window or game is restarted. JSON must remain valid.
