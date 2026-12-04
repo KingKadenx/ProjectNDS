@@ -92,6 +92,16 @@ try:
         win.restore_defaults('Controls')
         assert theme['keys']==DEFAULTS['keys'] and theme['hotkeys']==DEFAULTS['hotkeys']
         assert not win.conflict_colors
+        win.show_page('Emulation');root.update()
+        speed_out,begin_speed,finish_speed,_=win.numeric_editors['fast_speed']
+        speed_slider=next(w for w in speed_out.master.winfo_children() if isinstance(w,RoundedSlider))
+        assert speed_slider.hi==10
+        speed_slider.choose(10)
+        assert theme['fast_speed']==10 and speed_out.get()=='10×'
+        begin_speed();speed_out.delete(0,'end');speed_out.insert(0,'7.5×');finish_speed()
+        assert theme['fast_speed']==7.5 and speed_out.get()=='7.5×'
+        begin_speed();speed_out.delete(0,'end');speed_out.insert(0,'11');finish_speed()
+        assert theme['fast_speed']==7.5
         win.show_page('Display');root.update()
         out,begin,finish,cancel=win.numeric_editors['window_width']
         begin();out.delete(0,'end');out.insert(0,'1537');finish()
@@ -253,7 +263,8 @@ with tempfile.TemporaryDirectory() as d:
     exec(compile(ast.Module(body=[resume],type_ignores=[]),'resume-test','exec'),ns_resume)
     app=SimpleNamespace(theme={'last_rom':str(rom),'state_slot':1},rom=rom,sound=None,
         load=lambda p,after=None:(calls.append(p),after() if after else None)[0] or True,msg=lambda m:None,
-        core=SimpleNamespace(resume_latest_state=lambda:calls.append('state') or 4))
+        core=SimpleNamespace(resume_latest_state=lambda:calls.append('state') or 4),disk=None,
+        begin_state_restore=lambda work,done,label,executor:done(True,work()))
     ns_resume['resume_on_startup'](app)
     assert calls==[rom,'state'] and app.theme['state_slot']==4
     calls.clear();app.theme['resume_last_state']=False
@@ -321,6 +332,41 @@ with tempfile.TemporaryDirectory() as d, ThreadPoolExecutor(max_workers=1) as di
     for f,label in app.pending:f.result()
     assert target.read_bytes()==b'exact frame'
     assert seen[0][:2]==(1,b'exact frame')
+# Local state restoration must not wait for the cloud worker; native restore
+# runs off the UI thread, and paused status is restored on success or error.
+methods=[n for n in app_class.body if isinstance(n,ast.FunctionDef) and n.name in ('begin_state_restore','load_state_async','submit_job','poll_jobs')]
+ns_restore={'time':time,'traceback':__import__('traceback')}
+exec(compile(ast.Module(body=methods,type_ignores=[]),'restore-test','exec'),ns_restore)
+with tempfile.TemporaryDirectory() as d, ThreadPoolExecutor(max_workers=1) as disk, ThreadPoolExecutor(max_workers=1) as io:
+    import threading
+    target=Path(d)/'game.state';target.write_bytes(b'local')
+    main=threading.get_ident();calls=[];messages=[];cloud_block=threading.Event()
+    def native(slot):
+        assert threading.get_ident()!=main
+        assert app.paused
+        calls.append(slot)
+    def cloud(*args):
+        calls.append('cloud');target.write_bytes(b'remote');return 'downloaded'
+    app=SimpleNamespace(job=None,paused=False,sound=None,core=SimpleNamespace(state_file=lambda slot:target,resume_state=native),
+        disk=disk,io=io,pending=[],theme={'state_slot':1,'cloud_enabled':True},frame='old',last_frame_obj='old',scaled_cache={},msg=messages.append,cloud_work=cloud)
+    for name in ('begin_state_restore','load_state_async','submit_job','poll_jobs'):
+        setattr(app,name,ns_restore[name].__get__(app))
+    blocker=io.submit(cloud_block.wait)
+    try:
+        app.load_state_async()
+        assert app.paused
+        app.job[0].result(timeout=2);app.poll_jobs()
+        assert calls==[1] and not app.paused and app.job is None
+    finally:cloud_block.set()
+    blocker.result(timeout=2)
+    target.unlink();app.load_state_async();app.job[0].result(timeout=2);app.poll_jobs()
+    assert app.job is not None and app.paused
+    app.job[0].result(timeout=2);app.poll_jobs()
+    assert calls==[1,'cloud',1] and not app.paused
+    def broken(slot):raise RuntimeError('bad state')
+    app.core.resume_state=broken
+    app.load_state_async();app.job[0].result(timeout=2);app.poll_jobs()
+    assert not app.paused and 'bad state' in messages[-1]
 startup=source.split("if __name__=='__main__' and os.environ.get('PROJECTNDS_STARTUP_CHECKED')",1)[0]
 ns={}
 exec(compile(startup,'startup-test','exec'),ns)
