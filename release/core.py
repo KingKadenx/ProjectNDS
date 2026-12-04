@@ -1,6 +1,6 @@
 """Minimal libretro host. No Nintendo emulation code is implemented here."""
 import ctypes as C
-import os, hashlib, time
+import os, hashlib, time, json, re
 from pathlib import Path
 
 P=C.c_void_p; U=C.c_uint; B=C.c_bool; S=C.c_size_t; I16=C.c_int16; STR=C.c_char_p
@@ -35,11 +35,33 @@ class Message(C.Structure):
 def atomic(path,data):
     path=Path(path); tmp=path.with_suffix(path.suffix+'.tmp'); tmp.write_bytes(data); os.replace(tmp,path)
 
+def normalize_cheat(code):
+    if not isinstance(code,str) or len(code)>32768:raise ValueError('Cheat is too long')
+    words=re.split(r'[\s+\-]+',code.strip())
+    if not words or len(words)%2 or any(not re.fullmatch(r'[0-9A-Fa-f]{8}',word) for word in words):
+        raise ValueError('Action Replay DS requires pairs of eight hexadecimal digits.')
+    if len(words)>2048:raise ValueError('Too many code words')
+    return '\n'.join(words[i].upper()+' '+words[i+1].upper() for i in range(0,len(words),2))
+
+def validate_cheats(entries):
+    if not isinstance(entries,list) or len(entries)>256:raise ValueError('Maximum 256 cheats per ROM')
+    result=[]
+    for item in entries:
+        name=item.get('name','').strip()
+        if not name or len(name)>120:raise ValueError('Enter a cheat name (1–120 characters).')
+        result.append({'name':name,'code':normalize_cheat(item['code']),'enabled':item.get('enabled') is True})
+    return result
+
 class Core:
     def __init__(self, path, root, overrides=None):
         self.root=Path(root).resolve(); self.path=Path(path).resolve()
-        for d in ('system','saves','states'): (self.root/d).mkdir(parents=True,exist_ok=True)
+        for d in ('system','saves','states','cheats'): (self.root/d).mkdir(parents=True,exist_ok=True)
         self.lib=C.CDLL(str(self.path)); self.loaded=False; self.initialized=False
+        self.cheats=[];self.cheats_pending=False;self.cheats_ready=False;self.cheatpath=None;self.cheats_error=''
+        self.cheats_supported=hasattr(self.lib,'retro_cheat_reset') and hasattr(self.lib,'retro_cheat_set')
+        if self.cheats_supported:
+            self.lib.retro_cheat_reset.argtypes=[];self.lib.retro_cheat_reset.restype=None
+            self.lib.retro_cheat_set.argtypes=[U,B,STR];self.lib.retro_cheat_set.restype=None
         self.frame=None; self.audio=bytearray(); self.pixel=0; self.buttons=set(); self.touch=(0,0,False)
         self.options={}; self.option_defs={}; self.overrides=overrides or {}; self.changed=False
         self.messages=[]; self.shutdown=False; self.av=AV(); self._rom=None; self.last_save=0; self.last_saved=None; self._strings={}
@@ -144,13 +166,37 @@ class Core:
     def load(self,rom):
         rom=Path(rom).resolve(); data=rom.read_bytes()
         if len(data)<512:raise ValueError('ROM too small to be a Nintendo DS cartridge')
-        self.key=rom.stem+'-'+hashlib.sha256(data).hexdigest()[:12]
+        digest=hashlib.sha256(data).hexdigest();self.key=rom.stem+'-'+digest[:12]
+        self.cheatpath=self.root/'cheats'/(digest+'.json')
         self.savepath=self.root/'saves'/(self.key+'.srm');self.statepath=self.root/'states'/(self.key+'.state')
         self._rom=C.create_string_buffer(data) if not self.info.need_fullpath else None
         self._rompath=os.fsencode(rom)
         g=Game(self._rompath,C.cast(self._rom,P) if self._rom is not None else None,len(data) if self._rom is not None else 0,None)
         if not self.lib.retro_load_game(C.byref(g)):raise RuntimeError('Core rejected ROM. Check core version, ROM validity and system files. '+ ' '.join(self.messages[-4:]))
-        self.loaded=True;self.lib.retro_set_controller_port_device(0,1);self.lib.retro_get_system_av_info(C.byref(self.av));self.import_save()
+        self.loaded=True;self.lib.retro_set_controller_port_device(0,1);self.lib.retro_get_system_av_info(C.byref(self.av));self.import_save();self.load_cheats()
+    def load_cheats(self):
+        self.cheats=[];self.cheats_ready=False;self.cheats_pending=True;self.cheats_error=''
+        try:
+            if self.cheatpath.is_file():
+                self.cheats=validate_cheats(json.loads(self.cheatpath.read_text(encoding='utf-8')))
+        except (OSError,ValueError,TypeError,AttributeError,KeyError) as exc:
+            self.cheats_error='Cheat file could not be read; original file preserved: '+str(exc)
+            self.messages.append(self.cheats_error)
+    def replace_cheats(self,entries):
+        if not self.loaded or not self.cheats_supported:raise RuntimeError('Load a game with a cheat-capable core first.')
+        if self.cheats_error:raise RuntimeError(self.cheats_error)
+        entries=validate_cheats(entries)
+        atomic(self.cheatpath,(json.dumps(entries,indent=2,ensure_ascii=False)+'\n').encode('utf-8'))
+        self.cheats=entries;self.cheats_pending=True
+    def sync_cheats(self):
+        if not self.cheats_supported or not self.loaded or not self.cheats_pending:return
+        # Rebuild the core list with dense indices. Disabling does not undo prior writes.
+        self.lib.retro_cheat_reset()
+        for index,item in enumerate(item for item in self.cheats if item['enabled']):
+            self.lib.retro_cheat_set(index,True,item['code'].replace('\n',' ').encode('ascii'))
+        self.cheats_pending=False
+    def reset(self):
+        self.lib.retro_reset();self.cheats_ready=False;self.cheats_pending=True
     def import_save(self):
         if self.savepath.exists():
             data=self.savepath.read_bytes();n=self.lib.retro_get_memory_size(0);p=self.lib.retro_get_memory_data(0)
@@ -163,13 +209,18 @@ class Core:
             data=C.string_at(p,n)
             if data!=self.last_saved:atomic(self.savepath,data);self.last_saved=data
     def step(self):
+        if self.cheats_ready:self.sync_cheats()
         self.audio.clear();self.lib.retro_run()
+        # Some core builds initialize the console during the first frame.
+        if not self.cheats_ready and not self.shutdown:
+            self.cheats_ready=True;self.sync_cheats()
         if time.monotonic()-self.last_save>5:self.save();self.last_save=time.monotonic()
     def state(self,load=False,slot=1):
         path=self.statepath if slot==1 else self.statepath.with_name(self.statepath.stem+f'.slot{slot}.state')
         if load:
             data=path.read_bytes();buf=C.create_string_buffer(data)
             if not self.lib.retro_unserialize(buf,len(data)):raise RuntimeError('State rejected (may be incompatible with this core version)')
+            self.cheats_pending=True
         else:
             n=self.lib.retro_serialize_size()
             if not 0<n<=256*1024*1024:raise RuntimeError('Save states unavailable')
