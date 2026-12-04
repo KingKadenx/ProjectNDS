@@ -35,6 +35,7 @@ app=FakeApp()
 try:
     for scale in (1.,2.,1.):
         app.ui_factor=scale
+        theme['last_settings_page']='Audio'
         win=Settings(app);app.settings=win;root.update()
         assert len(win.pages)==7
         assert win.built_pages=={'Audio'} and not win.binding_widgets
@@ -146,6 +147,10 @@ try:
         canvas=win.canvases['Core options'];win.scroll_view(canvas,'scroll',3,'units');win.scroll_view(canvas,'moveto',0)
         assert canvas.bbox('all')[3]<16000
         app.core=None;win.close();root.update()
+        assert theme['last_settings_page']=='Core options'
+        reopened=Settings(app);app.settings=reopened;root.update()
+        assert reopened.active_page=='Core options' and reopened.built_pages=={'Core options'}
+        reopened.close();root.update()
 finally:
     root.destroy()
 
@@ -435,6 +440,27 @@ def test_state_notice():
     # Expired notice returns before accessing the renderer or font.
     ns['draw_state_notice'](app,SimpleNamespace(w=500,h=375))
 test_state_notice()
+# Remember the Settings page across config reloads, and use the installed
+# version in the native window title without mutating the in-app title.
+def test_settings_page_and_title():
+    with tempfile.TemporaryDirectory() as d:
+        root_path=Path(d);cfg=copy.deepcopy(DEFAULTS)
+        cfg['last_settings_page']='Display';save_config(root_path,cfg)
+        assert read_config(root_path)['last_settings_page']=='Display'
+        cfg['last_settings_page']='Old page';save_config(root_path,cfg)
+        assert read_config(root_path)['last_settings_page']=='Audio'
+        captions=[]
+        method=next(n for n in app_class.body if isinstance(n,ast.FunctionDef) and n.name=='update_title')
+        ns={'ROOT':root_path,'pg':SimpleNamespace(display=SimpleNamespace(set_caption=captions.append))}
+        exec(compile(ast.Module(body=[method],type_ignores=[]),'window-title-test','exec'),ns)
+        app=SimpleNamespace(theme={'title':'Custom NDS'})
+        (root_path/'VERSION').write_text('0.2.99\n')
+        ns['update_title'](app)
+        assert captions[-1]=='Custom NDS — v0.2.99' and app.theme['title']=='Custom NDS'
+        (root_path/'VERSION').unlink()
+        ns['update_title'](app)
+        assert captions[-1]=='Custom NDS'
+test_settings_page_and_title()
 # Main toolbar is centered row by row and preserves every button when wrapped.
 toolbar=next(n for n in app_class.body if isinstance(n,ast.FunctionDef) and n.name=='toolbar_rows')
 ns_toolbar={}
