@@ -10,7 +10,7 @@ DEFAULTS={
  'last_settings_page':'Audio','volume':.7,'muted':False,'mute_unfocused':True,'pause_unfocused':False,
  'speed':1.,'fast_speed':2.,'audio_fast':True,'audio_fast_migrated':False,'screen_gap':8,'screen_filter':'sharp','screen_filter_migrated':False,
  'layout':'vertical','swap_screens':False,'integer_scale':False,'show_status':True,'ui_scale':'Auto','hidpi_initialized':False,'auto_update':True,'reopen_last_rom':True,'resume_last_state':True,'last_rom':'','cloud_enabled':False,'cloud_folder':'',
- 'window_width':900,'window_height':800,'window_position':None,'start_fullscreen':False,'custom_layout':None,'state_slot':1,'gamepad':True,'pad_stylus':True,'stylus_speed':240,'stylus_deadzone':.18,
+ 'window_width':900,'window_height':800,'window_position':None,'start_fullscreen':False,'custom_layout':None,'state_slot':1,'gamepad':True,'pad_bluetooth_touchpad':False,'pad_stylus':True,'stylus_speed':240,'stylus_deadzone':.18,
  'pad_buttons':{'A':0,'B':1,'X':2,'Y':3,'L':4,'R':5,'Select':6,'Start':7,'Stylus tap':'auto-r3'},
  'hotkeys':{'Open':'f1','Pause':'tab','Save state':'f5','Load state':'f8','Fullscreen':'f11','Reload UI':'f12','Layout':'f6','Speed':'f7','Settings':'f2'},
  'keys':{'A':'x','B':'z','X':'s','Y':'a','L':'q','R':'w','Start':'return','Select':'backspace','Up':'up','Down':'down','Left':'left','Right':'right'},
@@ -19,7 +19,7 @@ DEFAULTS={
 LAYOUTS=('vertical','horizontal','top-large','bottom-large','top-only','bottom-only','custom')
 SECTION_DEFAULTS={
     'Audio':('volume','muted','mute_unfocused','audio_fast'),
-    'Controls':('keys','hotkeys','pad_buttons','gamepad','pad_stylus','stylus_speed','stylus_deadzone','slot_keys','slot_save_modifier','slot_load_modifier'),
+    'Controls':('keys','hotkeys','pad_buttons','gamepad','pad_bluetooth_touchpad','pad_stylus','stylus_speed','stylus_deadzone','slot_keys','slot_save_modifier','slot_load_modifier'),
     'Display':('layout','swap_screens','screen_gap','screen_filter','integer_scale','show_status','ui_scale','window_width','window_height','custom_layout'),
     'Emulation':('speed','fast_speed','pause_unfocused','state_slot','auto_update','reopen_last_rom','resume_last_state','cloud_enabled','cloud_folder'),
     'Appearance':('title','subtitle','background','panel','accent','text','muted_color'),
@@ -619,6 +619,8 @@ class Settings:
         f=self.section('Controls','Input setup','Choose a binding to assign a different key.')
         self.check(f,'Enable gamepad (D-pad / stick)','gamepad')
         self.check(f,'Right stick controls touchscreen','pad_stylus')
+        self.check(f,'Bluetooth touchpad support (restart)','pad_bluetooth_touchpad')
+        ttk.Label(f,text='Enable only if wireless touchpad halves do not register. Extended reports may affect older DirectInput games until the controller is power-cycled.',style='CardMuted.TLabel',wraplength=self.px(550)).grid(row=f.grid_size()[1],columnspan=2,sticky='w',pady=self.px(5))
         self.scale(f,'Stylus speed (DS pixels/sec)','stylus_speed',60,600,10)
         self.scale(f,'Stylus stick dead zone','stylus_deadzone',.05,.5,.01)
         ttk.Label(f,text='Left stick moves the character. Right stick moves a virtual stylus; R3 (or your mapped Stylus tap button) presses it.',style='CardMuted.TLabel',wraplength=self.px(550)).grid(row=f.grid_size()[1],columnspan=2,sticky='w',pady=self.px(5))
