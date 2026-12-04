@@ -282,6 +282,36 @@ source=(release/'app.py').read_text(encoding='utf-8')
 import ast,time
 tree=ast.parse(source)
 app_class=next(n for n in tree.body if isinstance(n,ast.ClassDef) and n.name=='App')
+# Audio queue must prime before playback and use whole mixer blocks, even
+# when emulated frames supply irregular sample counts.
+audio_class=next(n for n in tree.body if isinstance(n,ast.ClassDef) and n.name=='Audio')
+class FakeChannel:
+    def __init__(self):self.current=None;self.queued=None
+    def get_busy(self):return self.current is not None
+    def get_queue(self):return self.queued
+    def play(self,sound):self.current=sound;self.queued=None
+    def queue(self,sound):self.queued=sound
+    def stop(self):self.current=None;self.queued=None
+    def set_volume(self,value):self.volume=value
+    def finish(self):self.current=self.queued;self.queued=None
+channel=FakeChannel();init_args={}
+def mixer_init(**kw):init_args.update(kw)
+fake_pg=SimpleNamespace(error=RuntimeError,mixer=SimpleNamespace(get_init=lambda:False,init=mixer_init,Channel=lambda i:channel,Sound=lambda buffer:buffer))
+ns_audio={'pg':fake_pg}
+exec(compile(ast.Module(body=[audio_class],type_ignores=[]),'audio-test','exec'),ns_audio)
+audio=ns_audio['Audio'](32768,.7);n=audio.chunk_bytes
+assert n==1024*4 and (n//4)%init_args['buffer']==0
+audio.feed(b'a'*(n*2));assert not channel.get_busy()
+audio.feed(b'b'*n);assert channel.current==b'a'*n and channel.queued==b'a'*n
+channel.finish();audio.pump();assert channel.current==b'a'*n and channel.queued==b'b'*n
+channel.finish();channel.finish();audio.pump();assert audio.underruns==1 and not audio.primed
+audio.feed(b'c'*(n*2));assert not channel.get_busy()
+audio.feed(b'd'*n);assert channel.current==b'c'*n and channel.queued==b'c'*n
+audio.set_silent(True);assert not channel.get_busy() and not audio.buffer
+audio.feed(b'e'*n);assert not audio.buffer
+audio.set_silent(False);audio.feed(b'f'*(n*15));assert audio.overruns==1 and len(audio.buffer)<=n*audio.MAX_CHUNKS
+audio.set_speed(2);assert not channel.get_busy() and not audio.buffer and not audio.primed
+
 # Fast forward label never changes with speed or toggle state.
 label=next(n for n in app_class.body if isinstance(n,ast.FunctionDef) and n.name=='button_label')
 ns_label={}
