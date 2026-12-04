@@ -10,8 +10,8 @@ DEFAULTS={
  'last_settings_page':'Audio','volume':.7,'muted':False,'mute_unfocused':True,'pause_unfocused':False,
  'speed':1.,'fast_speed':2.,'audio_fast':True,'audio_fast_migrated':False,'screen_gap':8,'screen_filter':'sharp','screen_filter_migrated':False,
  'layout':'vertical','swap_screens':False,'integer_scale':False,'show_status':True,'ui_scale':'Auto','hidpi_initialized':False,'auto_update':True,'reopen_last_rom':True,'resume_last_state':True,'last_rom':'','cloud_enabled':False,'cloud_folder':'',
- 'window_width':900,'window_height':800,'window_position':None,'start_fullscreen':False,'custom_layout':None,'state_slot':1,'gamepad':True,
- 'pad_buttons':{'A':0,'B':1,'X':2,'Y':3,'L':4,'R':5,'Select':6,'Start':7},
+ 'window_width':900,'window_height':800,'window_position':None,'start_fullscreen':False,'custom_layout':None,'state_slot':1,'gamepad':True,'pad_stylus':True,'stylus_speed':240,'stylus_deadzone':.18,
+ 'pad_buttons':{'A':0,'B':1,'X':2,'Y':3,'L':4,'R':5,'Select':6,'Start':7,'Stylus tap':'auto-r3'},
  'hotkeys':{'Open':'f1','Pause':'tab','Save state':'f5','Load state':'f8','Fullscreen':'f11','Reload UI':'f12','Layout':'f6','Speed':'f7','Settings':'f2'},
  'keys':{'A':'x','B':'z','X':'s','Y':'a','L':'q','R':'w','Start':'return','Select':'backspace','Up':'up','Down':'down','Left':'left','Right':'right'},
  'slot_keys':{f'Slot {i}':f'f{i}' for i in range(1,11)},'slot_save_modifier':'Shift','slot_load_modifier':'Ctrl',
@@ -19,7 +19,7 @@ DEFAULTS={
 LAYOUTS=('vertical','horizontal','top-large','bottom-large','top-only','bottom-only','custom')
 SECTION_DEFAULTS={
     'Audio':('volume','muted','mute_unfocused','audio_fast'),
-    'Controls':('keys','hotkeys','pad_buttons','gamepad','slot_keys','slot_save_modifier','slot_load_modifier'),
+    'Controls':('keys','hotkeys','pad_buttons','gamepad','pad_stylus','stylus_speed','stylus_deadzone','slot_keys','slot_save_modifier','slot_load_modifier'),
     'Display':('layout','swap_screens','screen_gap','screen_filter','integer_scale','show_status','ui_scale','window_width','window_height','custom_layout'),
     'Emulation':('speed','fast_speed','pause_unfocused','state_slot','auto_update','reopen_last_rom','resume_last_state','cloud_enabled','cloud_folder'),
     'Appearance':('title','subtitle','background','panel','accent','text','muted_color'),
@@ -57,6 +57,14 @@ def read_config(root):
     if cfg.get('layout') not in LAYOUTS or cfg['layout']=='custom' and cfg['custom_layout'] is None:cfg['layout']='vertical'
     for key in ('window_width','window_height'):
         try:cfg[key]=max(1,min(16384,int(cfg[key])))
+        except (ValueError,TypeError,OverflowError):cfg[key]=DEFAULTS[key]
+    cfg['pad_stylus']=cfg.get('pad_stylus') is not False
+    for key,lo,hi in (('stylus_speed',60,600),('stylus_deadzone',.05,.5)):
+        try:
+            import math
+            value=float(cfg[key])
+            if not math.isfinite(value):raise ValueError()
+            cfg[key]=max(lo,min(hi,value))
         except (ValueError,TypeError,OverflowError):cfg[key]=DEFAULTS[key]
     cfg['speed']=1.
     try:cfg['fast_speed']=round(max(1.,min(50.,float(cfg['fast_speed']))),1)
@@ -111,6 +119,40 @@ def pad_labels(name,mapping,count):
             sign='-' if raw.startswith('-') or raw.endswith('~') else '+'
             labels[axis+sign]=titles[semantic]
     return labels
+
+def pad_semantic_binding(raw):
+    import re
+    if not isinstance(raw,str):return None
+    if re.fullmatch(r'b\d+',raw):return int(raw[1:])
+    if re.fullmatch(r'h\d+\.[1248]',raw):return raw
+    if re.fullmatch(r'[+-]?a\d+~?',raw):
+        axis=re.search(r'a\d+',raw).group()
+        negative=raw.startswith('-') != raw.endswith('~')
+        return axis+('-' if negative else '+')
+    return None
+
+def pad_stick(joy,mapping,side):
+    """Use SDL's physical axis mapping, including inverted axes."""
+    import re
+    def axis(key,fallback):
+        raw=mapping.get(key)
+        if raw is None:
+            if fallback is None:return 0.
+            i=fallback;invert=False
+        else:
+            m=re.fullmatch(r'a(\d+)(~?)',raw) if isinstance(raw,str) else None
+            if not m:return 0.
+            i=int(m[1]);invert=bool(m[2])
+        return float(joy.get_axis(i))*(-1 if invert else 1) if i<joy.get_numaxes() else 0.
+    if side=='left':return axis('leftx',0),axis('lefty',1)
+    # Four-axis generic gamepads have no extra trigger axes to confuse
+    # with the right stick. Otherwise require the actual SDL mapping.
+    fallback=not mapping and joy.get_numaxes()==4
+    return axis('rightx',2 if fallback else None),axis('righty',3 if fallback else None)
+
+def pad_stylus_pressed(joy,mapping,binding):
+    if binding=='auto-r3':binding=pad_semantic_binding(mapping.get('rightstick'))
+    return pad_pressed(joy,binding)
 
 def pad_pressed(joy,binding):
     if isinstance(binding,int):return 0<=binding<joy.get_numbuttons() and bool(joy.get_button(binding))
@@ -554,6 +596,10 @@ class Settings:
     def build_controls(self):
         f=self.section('Controls','Input setup','Choose a binding to assign a different key.')
         self.check(f,'Enable gamepad (D-pad / stick)','gamepad')
+        self.check(f,'Right stick controls touchscreen','pad_stylus')
+        self.scale(f,'Stylus speed (DS pixels/sec)','stylus_speed',60,600,10)
+        self.scale(f,'Stylus stick dead zone','stylus_deadzone',.05,.5,.01)
+        ttk.Label(f,text='Left stick moves the character. Right stick moves a virtual stylus; R3 (or your mapped Stylus tap button) presses it.',style='CardMuted.TLabel',wraplength=self.px(550)).grid(row=f.grid_size()[1],columnspan=2,sticky='w',pady=self.px(5))
         group=ttk.Frame(self.tabs['Controls']);group.pack(fill='x');group.columnconfigure(0,weight=3);group.columnconfigure(1,weight=2)
         left=ttk.Frame(group);right=ttk.Frame(group);left.grid(row=0,column=0,sticky='nsew',padx=(0,self.px(8)));right.grid(row=0,column=1,sticky='nsew')
         def rearrange(e):
@@ -612,7 +658,7 @@ class Settings:
         self.cancel_pad_record();self.pad_device=self.pad_device_options.get(self.pad_device_var.get());self.refresh_pad_labels()
     def refresh_pad_labels(self):
         info=getattr(self.app,'pad_info',{}).get(self.pad_device,{})
-        labels={-1:'Disabled',**info.get('labels',{})}
+        labels={-1:'Disabled',**info.get('labels',{}),'auto-r3':'R3 (automatic)'}
         # Preserve existing raw assignments even if the controller is unplugged.
         for value in self.app.theme['pad_buttons'].values():
             if value not in labels:labels[value]='Button '+str(value) if isinstance(value,int) else str(value)
@@ -622,7 +668,7 @@ class Settings:
             options[label]=value;self.pad_display[value]=label
         self.pad_options=options
         for name,(v,w,button) in self.pad_widgets.items():
-            w.configure(values=tuple(options));v.set(self.pad_display.get(self.app.theme['pad_buttons'][name],'Disabled'))
+            w.configure(values=tuple(label for label,value in options.items() if value!='auto-r3' or name=='Stylus tap'));v.set(self.pad_display.get(self.app.theme['pad_buttons'][name],'Disabled'))
             button.configure(state='normal' if info else 'disabled',text='Cancel' if self.pad_capture is not None and self.pad_capture[0]==name else 'Record')
     def choose_pad(self,name):
         self.cancel_pad_record();value=self.pad_options.get(self.pad_widgets[name][0].get())
