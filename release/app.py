@@ -163,7 +163,7 @@ import pygame as pg
 import numpy as np
 from core import Core,GoogleDrive,atomic
 from concurrent.futures import ThreadPoolExecutor
-from settings import Settings,read_config,save_config,core_locked,LAYOUTS,section_defaults,speed_fraction,speed_from_fraction,pad_labels,pad_pressed,validate_custom_layout
+from settings import Settings,read_config,save_config,core_locked,LAYOUTS,section_defaults,speed_fraction,speed_from_fraction,pad_labels,pad_pressed,validate_custom_layout,display_version
 ROOT=Path(__file__).resolve().parent
 IDS={'B':0,'Y':1,'Select':2,'Start':3,'Up':4,'Down':5,'Left':6,'Right':7,'A':8,'X':9,'L':10,'R':11}
 
@@ -555,7 +555,7 @@ class App:
     def update_title(self):
         try:version=(ROOT/'VERSION').read_text(encoding='utf-8').strip()
         except OSError:version=''
-        pg.display.set_caption(self.theme['title']+(' — v'+version if version else ''))
+        pg.display.set_caption(self.theme['title']+(' — v'+display_version(version) if version else ''))
     def msg(self,s):
         message=str(s);print(message,flush=True)
         # Only confirmed state operations get the in-game toast. Progress,
@@ -758,7 +758,7 @@ class App:
             if not _ensure_update_lock(ROOT):raise RuntimeError('Another emulator instance holds the update lock. Close it first.')
             available=_find_update(ROOT)
             if available is None:
-                self.msg('Already up to date ('+(ROOT/'VERSION').read_text().strip()+').');return
+                self.msg('Already up to date ('+display_version((ROOT/'VERSION').read_text().strip())+').');return
             self.msg('Installing v'+available[0]+'…');self.draw();pg.event.pump()
             self.remember_window_size(flush=True)
             args=['--after-update']
