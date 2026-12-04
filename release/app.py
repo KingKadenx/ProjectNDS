@@ -473,7 +473,7 @@ class App:
                         self.action('Save state' if name.startswith('Save') else 'Load state')
                     except Exception as e:self.msg(e)
             else:self.action(name)
-    def poll_bound_hotkeys(self):
+    def poll_bound_hotkeys(self,event_actions=()):
         # Edge detection runs even when paused. Seed held inputs after rebinding
         # or focus changes, so closing Settings cannot fire a captured shortcut.
         if not pg.key.get_focused() or self.settings or self.layout_edit or self.speed_popup:
@@ -486,7 +486,7 @@ class App:
             for name in HOTKEY_ACTIONS+SLOT_ACTIONS:
                 if self.pad_action_pressed(name):active.add(name)
         previous=self.hotkey_down;self.hotkey_down=active
-        if previous is not None:self.run_bound_actions(active-previous)
+        if previous is not None:self.run_bound_actions((active|set(event_actions))-previous)
     def apply_setting(self,key,value):
         if key=='fast_speed':value=round(max(1.,min(50.,float(value))),1)
         self.theme[key]=value
@@ -1373,7 +1373,7 @@ class App:
         next_draw=0.
         while self.running:
             self.tk.update();self.poll_jobs()
-            events=pg.event.get()
+            events=pg.event.get();pressed_hotkeys=set()
             for e in events:
                 if not self.running:break
                 if e.type==pg.QUIT:self.running=False
@@ -1382,6 +1382,9 @@ class App:
                 elif self.speed_event(e):continue
                 elif e.type in (pg.VIDEORESIZE,pg.WINDOWRESIZED,pg.WINDOWSIZECHANGED,pg.WINDOWMOVED):self.remember_window_size()
                 elif e.type==pg.DROPFILE:self.load(e.file)
+                elif e.type==pg.KEYDOWN:
+                    if not getattr(e,'repeat',False) and pg.key.get_focused() and not self.settings:
+                        pressed_hotkeys.update(self.hotkeys.get((self.current_modifier(e.mod),e.key),()))
                 elif e.type==pg.WINDOWFOCUSLOST:
                     self.pad_contacts.clear()
                     if self.sound and self.theme['mute_unfocused']:self.sound.set_silent(True)
@@ -1401,7 +1404,8 @@ class App:
             if not self.running:break
             if self.window_save_due is not None and time.monotonic()>=self.window_save_due:self.remember_window_size()
             if self.settings:self.settings.poll_pad_record()
-            self.poll_bound_hotkeys()
+            self.poll_bound_hotkeys(pressed_hotkeys)
+            if not self.running:break
             self.update_stylus()
             self.sync_audio()
             if self.core and not self.paused and not self.restoring and not (self.theme['pause_unfocused'] and not pg.key.get_focused()):
