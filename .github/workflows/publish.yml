@@ -22,6 +22,31 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y -qq python3-tk xvfb xauth
       - name: Test settings and startup updater
         run: xvfb-run -a /usr/bin/python3 .github/tests/smoke.py
+      - name: Bundle registered Google desktop client
+        env:
+          PROJECTNDS_GOOGLE_OAUTH_JSON: ${{ secrets.PROJECTNDS_GOOGLE_OAUTH_JSON }}
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, re
+          try:
+              raw = json.loads(os.environ["PROJECTNDS_GOOGLE_OAUTH_JSON"])
+              cfg = raw["installed"]
+              cid, secret = cfg["client_id"], cfg["client_secret"]
+              if not isinstance(cid, str) or not re.fullmatch(r"[A-Za-z0-9_-]+\.apps\.googleusercontent\.com", cid):
+                  raise ValueError()
+              if not isinstance(secret, str) or not secret:
+                  raise ValueError()
+          except (KeyError, TypeError, ValueError):
+              raise SystemExit("Set the PROJECTNDS_GOOGLE_OAUTH_JSON repository Actions secret to a registered Desktop app credential. Never use account tokens or web/service-account credentials.")
+          path = pathlib.Path("release/core.py")
+          source = path.read_text(encoding="utf-8")
+          marker = "GOOGLE_BUNDLED_CLIENT = None  # RELEASE_OAUTH_CLIENT"
+          if source.count(marker) != 1:
+              raise SystemExit("Missing OAuth release marker")
+          source = source.replace(marker, "GOOGLE_BUNDLED_CLIENT = " + repr({"client_id": cid, "client_secret": secret}), 1)
+          path.write_text(source, encoding="utf-8")
+          PY
       - name: Validate and build update manifest
         id: build
         shell: bash
