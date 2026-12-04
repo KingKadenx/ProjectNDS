@@ -7,7 +7,7 @@ from pathlib import Path
 _UPDATE_FILES=frozenset(('app.py','core.py','settings.py','setup_core.py','requirements.txt','START_WINDOWS.bat','README.md','TESTING.md','LICENSE','UPDATE_0.2.md','VERSION'))
 _UPDATE_REPO='https://github.com/KingKadenx/ProjectNDS'
 _UPDATE_API='https://api.github.com/repos/KingKadenx/ProjectNDS/releases/latest'
-_startup_lock=None
+_startup_lock=globals().get('_inherited_update_lock')
 
 def _version_tuple(value):
     import re
@@ -71,36 +71,53 @@ def _install_update(root,version,manifest,fetch):
                 except OSError:pass
     return True
 
-def _startup_update(root):
+def _ensure_update_lock(root):
     global _startup_lock
+    if _startup_lock is not None and not _startup_lock.closed:return True
+    lock=open(root/'.startup-update.lock','a+b')
     try:
+        if os.name=='nt':
+            import msvcrt
+            lock.seek(0,2)
+            if not lock.tell():lock.write(b'0');lock.flush()
+            lock.seek(0);msvcrt.locking(lock.fileno(),msvcrt.LK_NBLCK,1)
+        else:
+            import fcntl
+            fcntl.flock(lock.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
+    except OSError:
+        lock.close();return False
+    _startup_lock=lock
+    return True
+
+def _release_update_lock():
+    global _startup_lock
+    if _startup_lock is not None:_startup_lock.close();_startup_lock=None
+
+def _find_update(root):
+    current=(root/'VERSION').read_text(encoding='utf-8').strip()
+    release=json.loads(_download(_UPDATE_API,2*1024*1024))
+    tag=release.get('tag_name','')
+    if not tag.startswith('v'):raise ValueError('Unexpected release tag')
+    version=tag[1:]
+    if _version_tuple(version)<=_version_tuple(current):return None
+    base=_UPDATE_REPO+'/releases/download/'+tag+'/'
+    manifest=json.loads(_download(base+'manifest.json',65536))
+    return version,manifest,base
+
+def _apply_available_update(root,available):
+    version,manifest,base=available
+    return _install_update(root,version,manifest,lambda name,limit:_download(base+name,limit))
+
+def _startup_update(root):
+    try:
+        if not _ensure_update_lock(root):return False
         cfg=json.loads((root/'theme.json').read_text(encoding='utf-8')) if (root/'theme.json').is_file() else {}
         if cfg.get('auto_update',True) is False:return False
-        # Hold a lock for the process lifetime; another active emulator skips updating.
-        lock=open(root/'.startup-update.lock','a+b')
-        try:
-            if os.name=='nt':
-                import msvcrt
-                lock.seek(0,2)
-                if not lock.tell():lock.write(b'0');lock.flush()
-                lock.seek(0);msvcrt.locking(lock.fileno(),msvcrt.LK_NBLCK,1)
-            else:
-                import fcntl
-                fcntl.flock(lock.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
-        except OSError:
-            lock.close();return False
-        _startup_lock=lock
-        current=(root/'VERSION').read_text(encoding='utf-8').strip()
-        release=json.loads(_download(_UPDATE_API,2*1024*1024))
-        tag=release.get('tag_name','')
-        if not tag.startswith('v'):raise ValueError('Unexpected release tag')
-        version=tag[1:]
-        if _version_tuple(version)<=_version_tuple(current):return False
-        base=_UPDATE_REPO+'/releases/download/'+tag+'/'
-        manifest=json.loads(_download(base+'manifest.json',65536))
-        result=_install_update(root,version,manifest,lambda name,limit:_download(base+name,limit))
+        available=_find_update(root)
+        if not available:return False
+        result=_apply_available_update(root,available)
         if result:
-            try:(root/'startup_update.log').write_text('Updated '+current+' to '+version+'\n',encoding='utf-8')
+            try:(root/'startup_update.log').write_text('Updated to '+available[0]+'\n',encoding='utf-8')
             except OSError:pass
         return result
     except Exception as exc:
@@ -114,7 +131,7 @@ if __name__=='__main__' and os.environ.get('PROJECTNDS_STARTUP_CHECKED')!='1':
         import runpy,importlib
         os.environ['PROJECTNDS_STARTUP_CHECKED']='1'
         importlib.invalidate_caches()
-        runpy.run_path(str(Path(__file__).resolve()),run_name='__main__')
+        runpy.run_path(str(Path(__file__).resolve()),run_name='__main__',init_globals={'_inherited_update_lock':_startup_lock})
         raise SystemExit(0)
 
 # Request real device pixels before SDL or Tk create any windows.
@@ -203,6 +220,7 @@ class App:
         self.core=None;self.sound=None;self.rom=None;self.paused=False;self.fast=False;self.running=True;self.full=False;self.layout=self.theme['layout'];self.frame=None;self.rects=[];self.touch_rect=None;self.next_frame=0.;self.notice='Open an .nds ROM to begin';self.notice_until=0;self.last_frame_obj=None;self.last_message_count=0
         self.clock=pg.time.Clock()
         self.tk=tk.Tk();self.tk.withdraw();self.tk.attributes('-topmost',True)
+        self.update_busy=False;self.restart_args=None
         self.settings=None;self.joys={};pg.joystick.init();self.update_title();self.sync_joysticks()
     def px(self,n):return max(1,round(n*self.ui_factor)) if n>0 else round(n*self.ui_factor)
     def refresh_ui(self):
@@ -373,12 +391,65 @@ class App:
                 self.next_frame=time.monotonic()
                 self.msg('Resumed '+self.rom.name+' | save state slot '+str(slot))
         except Exception as e:self.msg('Startup resume unavailable: '+str(e))
+    def update_now(self):
+        if self.update_busy:return
+        self.update_busy=True;was_paused=self.paused;self.paused=True
+        checkpoint=None;installed=False
+        try:
+            self.sync_audio()
+            if self.sound:self.sound.clear()
+            self.msg('Checking for updates…');self.draw();pg.event.pump()
+            if not _ensure_update_lock(ROOT):raise RuntimeError('Another emulator instance holds the update lock. Close it first.')
+            available=_find_update(ROOT)
+            if available is None:
+                self.msg('Already up to date ('+(ROOT/'VERSION').read_text().strip()+').');return
+            self.msg('Installing v'+available[0]+'…');self.draw();pg.event.pump()
+            args=['--after-update']
+            if self.core and self.rom:
+                import uuid
+                token=uuid.uuid4().hex
+                checkpoint=self.core.update_checkpoint(token)
+                # Abort the update if current gameplay cannot be safely captured.
+                self.core.state(checkpoint=token)
+                args+= [str(self.rom),token,'1' if was_paused else '0','1' if self.fast else '0','1' if self.full else '0']
+            if not _apply_available_update(ROOT,available):
+                self.msg('Already up to date.');return
+            installed=True
+            self.restart_args=args
+            self.msg('Updated to v'+available[0]+'; restarting…');self.draw()
+            self.running=False
+        except Exception as exc:
+            self.msg('Update failed: '+str(exc))
+        finally:
+            self.update_busy=False
+            if not installed:
+                if checkpoint is not None:
+                    try:checkpoint.unlink(missing_ok=True)
+                    except OSError:pass
+                self.paused=was_paused;self.next_frame=time.monotonic();self.sync_audio()
+    def restore_after_update(self,args):
+        if not args:return
+        if len(args)!=5:
+            self.msg('Invalid update session. Open a ROM to continue.');return
+        path,token,paused,fast,full=args
+        if not self.load(path):return
+        try:
+            self.core.resume_state(checkpoint=token)
+            self.core.update_checkpoint(token).unlink(missing_ok=True)
+            self.paused=paused=='1';self.fast=fast=='1'
+            if full=='1' and not self.full:self.toggle_full()
+            self.next_frame=time.monotonic();self.sync_audio()
+            self.msg('Update complete | resumed '+self.rom.name)
+        except Exception as e:
+            self.core.reset();self.core.import_save();self.core.last_save=time.monotonic()
+            self.msg('Update installed; session restore failed. Checkpoint retained: '+str(e))
     def toggle_full(self):
         self.full=not self.full
         self.screen=pg.display.set_mode((0,0),pg.FULLSCREEN) if self.full else pg.display.set_mode((self.theme['window_width'],self.theme['window_height']),pg.RESIZABLE)
     def action(self,name):
         try:
             if name=='Open':self.pick()
+            elif name=='Update':self.update_now()
             elif name=='Pause' and self.core:
                 self.paused=not self.paused;self.next_frame=time.monotonic()
                 if self.sound:self.sound.clear()
@@ -399,12 +470,12 @@ class App:
     def text(self,text,pos,font=None,color='text'):
         self.screen.blit((font or self.font).render(str(text),True,self.theme[color]),pos)
     def button_label(self,name):
-        return {'Pause':'Resume' if self.paused else 'Pause','Speed':f'{self.multiplier():g}× speed'}.get(name,name)
+        return {'Pause':'Resume' if self.paused else 'Pause','Speed':f'{self.multiplier():g}× speed','Update':'Updating…' if self.update_busy else 'Update'}.get(name,name)
     def button_width(self,name):
         return self.small.size(self.button_label(name))[0]+self.px(22)
     def toolbar_rows(self,width):
         # Measure before drawing so every wrapped row is centered independently.
-        names=('Open','Pause','Reset','Layout','Fullscreen','Speed','Save state','Load state','Settings')
+        names=('Open','Pause','Reset','Layout','Fullscreen','Speed','Save state','Load state','Settings','Update')
         gap=self.px(6);available=max(1,width-self.px(36))
         rows=[];row=[];total=0
         for name in names:
@@ -536,6 +607,7 @@ class App:
                 elif e.type==pg.MOUSEBUTTONDOWN and e.button==1:
                     for r,name in self.rects:
                         if r.collidepoint(e.pos):self.action(name);break
+            if not self.running:break
             self.sync_audio()
             if self.core and not self.paused and not (self.theme['pause_unfocused'] and not pg.key.get_focused()):
                 now=time.monotonic();rate=(self.core.av.timing.fps or 59.898)*self.multiplier();period=1/rate
@@ -566,9 +638,23 @@ class App:
             if self.sound:self.sound.clear()
             self.tk.destroy();pg.quit()
 if __name__=='__main__':
+    try:_ensure_update_lock(ROOT)
+    except OSError:pass
     app=App()
     try:
-        if len(sys.argv)>1:app.load(sys.argv[1])
+        if len(sys.argv)>1 and sys.argv[1]=='--after-update':app.restore_after_update(sys.argv[2:])
+        elif len(sys.argv)>1:app.load(sys.argv[1])
         else:app.resume_on_startup()
         app.run()
-    finally:app.close()
+    finally:
+        try:app.close()
+        finally:_release_update_lock()
+    if app.restart_args is not None:
+        import subprocess
+        env=os.environ.copy();env['PROJECTNDS_STARTUP_CHECKED']='1'
+        try:subprocess.Popen([sys.executable,str(ROOT/'app.py'),*app.restart_args],cwd=str(ROOT),env=env)
+        except OSError as exc:
+            (ROOT/'startup_update.log').write_text('Update installed; automatic restart failed: '+str(exc)+'\n',encoding='utf-8')
+            # A private checkpoint is retained if relaunch fails.
+            from tkinter import messagebox
+            messagebox.showerror('Project NDS','Update installed, but automatic restart failed. Reopen Project NDS.\n'+str(exc))
