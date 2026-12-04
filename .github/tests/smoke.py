@@ -170,6 +170,37 @@ with tempfile.TemporaryDirectory() as d:
     assert a.state_file(1).read_bytes()==b'new'
     assert fake_core('other-rom','c'*64).sync_cloud(drive)==(0,0)
     assert fake_core('other-core',build='d'*64).sync_cloud(drive)==(0,0)
+# Mock the Drive API, exercise transfers between two independent local installs.
+from core import GoogleDrive,google_client_config
+cfg={'installed':{'client_id':'test.apps.googleusercontent.com','client_secret':'test'}}
+assert google_client_config(cfg)['client_id']=='test.apps.googleusercontent.com'
+try:google_client_config({'web':cfg['installed']})
+except ValueError:pass
+else:raise AssertionError('Web credentials accepted')
+with tempfile.TemporaryDirectory() as d:
+    root=Path(d);remote={}
+    drive=GoogleDrive.__new__(GoogleDrive)
+    drive.about=lambda:{'permissionId':'test-account'}
+    drive.credentials=lambda:google_client_config(cfg)
+    drive.folders=lambda:['test-folder']
+    drive.files=lambda *a:[{'name':name,'id':name,'size':str(len(data))} for name,data in remote.items()]
+    drive.upload=lambda folder,name,data:remote.__setitem__(name,data)
+    from urllib.parse import unquote
+    drive.api=lambda path,*a,**kw:remote[unquote(path.split('/')[-1])]
+    def pc(name):
+        c=Core.__new__(Core);c.root=root/name;c.root.mkdir();c.rom_digest='a'*64;c.cloud_core_digest='b'*64;c.statepath=c.root/'game.state';return c
+    a=pc('a');b=pc('b')
+    a.state_file(1).write_bytes(b'cloud state');os.utime(a.state_file(1),ns=(1000000000,1000000000))
+    a.queue_cloud_state(1)
+    assert drive.sync(a,False)==(1,0)
+    assert drive.sync(b)==(0,1)
+    assert b.state_file(1).read_bytes()==b'cloud state'
+    assert drive.sync(b)==(0,0)
+    b.state_file(1).write_bytes(b'new state');os.utime(b.state_file(1),ns=(2000000000,2000000000))
+    b.queue_cloud_state(1)
+    assert drive.sync(b,False)==(1,0)
+    assert drive.sync(a)==(0,1)
+    assert a.state_file(1).read_bytes()==b'new state' and len(remote)==2
 source=(release/'app.py').read_text(encoding='utf-8')
 # Test startup orchestration without SDL or a real cartridge.
 import ast,time
