@@ -78,11 +78,12 @@ class Settings:
             inner.columnconfigure(0,weight=1);self.tabs[title]=inner;self.canvases[title]=canvas
         self.build();self.show_page('Controls');self.install_wheel_bindings(self.win)
         self.win.deiconify();self.win.update_idletasks();self.dark_titlebar();self.win.lift();self.win.focus_force()
-    def dark_titlebar(self):
+    def dark_titlebar(self,window=None):
+        window=window or self.win
         if os.name=='nt':
             try:
                 import ctypes
-                hwnd=int(self.win.wm_frame(),0);value=ctypes.c_int(1)
+                hwnd=int(window.wm_frame(),0);value=ctypes.c_int(1)
                 for attr in (20,19):
                     if ctypes.windll.dwmapi.DwmSetWindowAttribute(ctypes.c_void_p(hwnd),attr,ctypes.byref(value),ctypes.sizeof(value))==0:break
             except Exception:pass
@@ -211,6 +212,7 @@ class Settings:
         group.bind('<Configure>',rearrange)
         ds=self.card(left,'Nintendo DS bindings','Click any key to rebind it.')
         ds.columnconfigure(2,weight=1);ds.columnconfigure(3,weight=1)
+        for item in ds.grid_slaves():item.grid_configure(columnspan=4)
         for i,(name,value) in enumerate(self.app.theme['keys'].items()):
             self.binding(ds,'keys',name,value,2+i//2,2*(i%2))
         hot=self.card(right,'Hotkeys','Emulator shortcuts and quick actions.')
@@ -238,11 +240,40 @@ class Settings:
         for key in ('background','panel','accent','text','muted_color'):
             b=ttk.Button(f,text=self.app.theme[key]);b.configure(command=lambda k=key,w=b:self.pick_color(k,w));self.row(f,key.replace('_',' ').title(),b)
         self.core_tab()
+    def dialog(self,title,description):
+        win=tk.Toplevel(self.win);win.withdraw();win.title(title);win.configure(bg=self.P['bg']);win.transient(self.win);win.resizable(False,False)
+        f=ttk.Frame(win,padding=self.px(18));f.pack(fill='both',expand=True)
+        ttk.Label(f,text=title,style='Heading.TLabel').pack(anchor='w')
+        ttk.Label(f,text=description,style='Muted.TLabel',wraplength=self.px(350)).pack(anchor='w',pady=(self.px(6),self.px(14)))
+        return win,f
+    def reveal_dialog(self,win):
+        win.update_idletasks();x=self.win.winfo_rootx()+(self.win.winfo_width()-win.winfo_reqwidth())//2;y=self.win.winfo_rooty()+(self.win.winfo_height()-win.winfo_reqheight())//2
+        win.geometry(f'+{max(0,x)}+{max(0,y)}');win.deiconify();win.update_idletasks();self.dark_titlebar(win);win.grab_set();win.focus_force()
     def reload_rom(self):
-        if self.app.rom and messagebox.askyesno('Reload ROM','Reloading loses unsaved in-game progress. Continue?',parent=self.win):self.app.load(self.app.rom);self.core_tab()
+        if not self.app.rom:return
+        win,f=self.dialog('Reload ROM','Unsaved in-game progress will be lost. Save in game before reloading.')
+        buttons=ttk.Frame(f);buttons.pack(fill='x')
+        def confirm():
+            win.destroy();self.app.load(self.app.rom);self.core_tab()
+        ttk.Button(buttons,text='Cancel',command=win.destroy).pack(side='left');ttk.Button(buttons,text='Reload',style='Accent.TButton',command=confirm).pack(side='right');self.reveal_dialog(win)
     def pick_color(self,key,widget):
-        color=colorchooser.askcolor(self.app.theme[key],parent=self.win)[1]
-        if color:self.changed(key,color);widget.configure(text=color)
+        import re
+        win,f=self.dialog('Choose color','Enter a hexadecimal RGB color or select a preset.')
+        v=tk.StringVar(win,value=self.app.theme[key]);preview=tk.Label(f,bg=self.app.theme[key],height=2);preview.pack(fill='x',pady=(0,self.px(8)))
+        entry=ttk.Entry(f,textvariable=v);entry.pack(fill='x')
+        note=ttk.Label(f,style='Muted.TLabel');note.pack(anchor='w',pady=self.px(5))
+        def validate(*args):
+            color=v.get().strip()
+            if re.fullmatch(r'#[0-9a-fA-F]{6}',color):preview.configure(bg=color);note.configure(text='');return color
+            note.configure(text='Use the format #RRGGBB');return None
+        v.trace_add('write',validate)
+        swatches=ttk.Frame(f);swatches.pack(fill='x',pady=self.px(7))
+        for color in ('#11151F','#202838','#2785DE','#8AB4F8','#E7EDF7','#E34B54','#259E58','#A05BD4'):
+            b=tk.Button(swatches,bg=color,activebackground=color,relief='flat',borderwidth=0,width=2,height=1,command=lambda c=color:v.set(c));b.pack(side='left',padx=self.px(2))
+        def apply():
+            color=validate()
+            if color:self.changed(key,color);widget.configure(text=color);win.destroy()
+        buttons=ttk.Frame(f);buttons.pack(fill='x');ttk.Button(buttons,text='Cancel',command=win.destroy).pack(side='left');ttk.Button(buttons,text='Apply',style='Accent.TButton',command=apply).pack(side='right');entry.bind('<Return>',lambda e:apply());self.reveal_dialog(win);entry.focus_set()
     def refresh_binding_conflicts(self):
         # SDL key codes identify aliases of the same physical key as well.
         groups={}
