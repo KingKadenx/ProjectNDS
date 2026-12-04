@@ -142,6 +142,22 @@ source=(release/'app.py').read_text(encoding='utf-8')
 import ast,time
 tree=ast.parse(source)
 app_class=next(n for n in tree.body if isinstance(n,ast.ClassDef) and n.name=='App')
+# Main toolbar is centered row by row and preserves every button when wrapped.
+toolbar=next(n for n in app_class.body if isinstance(n,ast.FunctionDef) and n.name=='toolbar_rows')
+ns_toolbar={}
+exec(compile(ast.Module(body=[toolbar],type_ignores=[]),'toolbar-test','exec'),ns_toolbar)
+fake_toolbar=SimpleNamespace(px=lambda n:n,button_width=lambda name:len(name)*7+22)
+for width in (480,900,1920,3840):
+    rows=ns_toolbar['toolbar_rows'](fake_toolbar,width)
+    assert [name for row,total in rows for name,w in row]==['Open','Pause','Reset','Layout','Fullscreen','Speed','Save state','Load state','Settings']
+    for row,total in rows:
+        assert total==sum(w for name,w in row)+6*(len(row)-1)
+        assert total<=width-36
+        left=(width-total)//2
+        assert abs(left-(width-total-left))<=1
+assert len(ns_toolbar['toolbar_rows'](fake_toolbar,480))>1
+assert len(ns_toolbar['toolbar_rows'](fake_toolbar,3840))==1
+
 resume=next(n for n in app_class.body if isinstance(n,ast.FunctionDef) and n.name=='resume_on_startup')
 with tempfile.TemporaryDirectory() as d:
     root_path=Path(d);rom=root_path/'game.nds';rom.write_bytes(b'rom')
