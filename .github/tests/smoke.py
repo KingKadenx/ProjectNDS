@@ -13,6 +13,7 @@ sys.path.insert(0,str(release))
 # Settings needs only pygame's key-name lookup for this UI test.
 sys.modules['pygame']=SimpleNamespace(key=SimpleNamespace(key_code=lambda k:k.lower()))
 from settings import DEFAULTS, Settings, section_defaults, RoundedSlider
+from core import Core, normalize_cheat, validate_cheats
 
 root=tk.Tk()
 root.withdraw()
@@ -34,7 +35,7 @@ try:
     for scale in (1.,2.,1.):
         app.ui_factor=scale
         win=Settings(app);app.settings=win;root.update()
-        assert len(win.pages)==6
+        assert len(win.pages)==7
         assert len(win.binding_widgets)==len(theme['keys'])+len(theme['hotkeys'])
         for page in win.pages:
             win.show_page(page);root.update()
@@ -83,6 +84,29 @@ try:
 finally:
     root.destroy()
 
+# Verify formatting, persistence, and actual ABI argument order via a fake core.
+code='12345678 90abcdef\nD2000000 00000000'
+assert normalize_cheat(code)=='12345678 90ABCDEF\nD2000000 00000000'
+assert normalize_cheat('12345678+90abcdef')=='12345678 90ABCDEF'
+for bad in ('','12345678','12345678 90ABCDEFG','1234 00000000'):
+    try:normalize_cheat(bad)
+    except ValueError:pass
+    else:raise AssertionError('Invalid code accepted')
+with tempfile.TemporaryDirectory() as d:
+    calls=[]
+    c=Core.__new__(Core)
+    c.lib=SimpleNamespace(retro_cheat_reset=lambda:calls.append('reset'),retro_cheat_set=lambda *args:calls.append(args))
+    c.loaded=True;c.cheats_supported=True;c.cheatpath=Path(d)/'rom1.json';c.messages=[]
+    c.load_cheats()
+    c.replace_cheats([{'name':'Test','code':code,'enabled':True},{'name':'Off','code':code,'enabled':False}])
+    c.sync_cheats()
+    assert calls==['reset',(0,True,b'12345678 90ABCDEF D2000000 00000000')]
+    c.load_cheats()
+    assert c.cheats[0]['enabled'] and not c.cheats[1]['enabled']
+    c.replace_cheats([{**item,'enabled':False} for item in c.cheats]);calls.clear();c.sync_cheats()
+    assert calls==['reset']
+    c.cheatpath=Path(d)/'rom2.json';c.load_cheats()
+    assert c.cheats==[]
 source=(release/'app.py').read_text(encoding='utf-8')
 startup=source.split("if __name__=='__main__' and os.environ.get('PROJECTNDS_STARTUP_CHECKED')",1)[0]
 ns={}
