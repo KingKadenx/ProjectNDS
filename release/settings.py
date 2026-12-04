@@ -508,6 +508,7 @@ class Settings:
         if self.google_cancel is not None:return
         try:
             drive=GoogleDrive();drive.credentials()
+            if drive.connected():self.note.set('Already connected. Disconnect first to switch Google accounts.');return
         except Exception as e:self.note.set(str(e));return
         cancel=threading.Event();self.google_cancel=cancel
         result=queue.Queue()
