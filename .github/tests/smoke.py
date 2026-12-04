@@ -411,6 +411,30 @@ with tempfile.TemporaryDirectory() as d:
     cfg=read_config(path);assert cfg['screen_filter']=='sharp' and cfg['screen_filter_migrated']
     cfg['screen_filter']='nearest';save_config(path,cfg);assert read_config(path)['screen_filter']=='nearest'
     (path/'theme.json').write_text('{"screen_filter":"linear"}');assert read_config(path)['screen_filter']=='linear'
+# Save/load confirmation is independent of footer messages and expires
+# after two seconds, even if a cloud sync message arrives in the meantime.
+def test_state_notice():
+    clock=[100.]
+    methods=[n for n in app_class.body if isinstance(n,ast.FunctionDef) and n.name in ('msg','draw_state_notice')]
+    ns={'time':SimpleNamespace(monotonic=lambda:clock[0])}
+    exec(compile(ast.Module(body=methods,type_ignores=[]),'state-notice-test','exec'),ns)
+    app=SimpleNamespace(notice='',notice_until=0,state_notice='',state_notice_until=0)
+    msg=ns['msg'].__get__(app)
+    msg('Saving state: slot 3…')
+    assert app.notice_until==107 and not app.state_notice
+    msg('State saved: slot 3')
+    assert app.state_notice=='State saved: slot 3' and app.state_notice_until==102 and app.notice_until==0
+    clock[0]=101.
+    msg('Google Drive: 1 uploaded, 0 restored')
+    assert app.state_notice_until==102 and app.state_notice=='State saved: slot 3'
+    msg('State loaded: slot 4 | downloaded')
+    assert app.state_notice=='State loaded: slot 4' and app.state_notice_until==103
+    msg('Load state failed: invalid state')
+    assert app.state_notice_until==103
+    clock[0]=103.
+    # Expired notice returns before accessing the renderer or font.
+    ns['draw_state_notice'](app,SimpleNamespace(w=500,h=375))
+test_state_notice()
 # Main toolbar is centered row by row and preserves every button when wrapped.
 toolbar=next(n for n in app_class.body if isinstance(n,ast.FunctionDef) and n.name=='toolbar_rows')
 ns_toolbar={}
