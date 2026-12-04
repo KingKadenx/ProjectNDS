@@ -215,9 +215,38 @@ class Core:
         if not self.cheats_ready and not self.shutdown:
             self.cheats_ready=True;self.sync_cheats()
         if time.monotonic()-self.last_save>5:self.save();self.last_save=time.monotonic()
+    def state_file(self,slot=1):
+        if type(slot) is not int or not 1<=slot<=10:raise ValueError('Invalid save state slot')
+        return self.statepath if slot==1 else self.statepath.with_name(self.statepath.stem+f'.slot{slot}.state')
+    def latest_state_slot(self):
+        # Compare only the existing ten slots for this exact ROM, not the
+        # currently selected slot or state files belonging to other games.
+        candidates=[]
+        for slot in range(1,11):
+            path=self.state_file(slot)
+            try:
+                if path.is_file():
+                    info=path.stat()
+                    if info.st_size>0:candidates.append((info.st_mtime_ns,slot))
+            except OSError:continue
+        return max(candidates)[1] if candidates else None
+    def resume_latest_state(self):
+        slot=self.latest_state_slot()
+        if slot is None:return None
+        # melonDS may initialize its console on the first frame. Run that
+        # frame without applying cheats or flushing battery-save memory.
+        if not self.cheats_ready:
+            self.audio.clear();self.lib.retro_run()
+            if self.shutdown:raise RuntimeError('Core shut down during startup')
+            self.cheats_ready=True
+        self.state(True,slot=slot)
+        self.audio.clear();self.frame=None
+        self.last_save=time.monotonic()
+        return slot
     def state(self,load=False,slot=1):
-        path=self.statepath if slot==1 else self.statepath.with_name(self.statepath.stem+f'.slot{slot}.state')
+        path=self.state_file(slot)
         if load:
+            if not 0<path.stat().st_size<=256*1024*1024:raise RuntimeError('Invalid save state size')
             data=path.read_bytes();buf=C.create_string_buffer(data)
             if not self.lib.retro_unserialize(buf,len(data)):raise RuntimeError('State rejected (may be incompatible with this core version)')
             self.cheats_pending=True
