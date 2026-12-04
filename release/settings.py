@@ -15,6 +15,17 @@ DEFAULTS={
  'keys':{'A':'x','B':'z','X':'s','Y':'a','L':'q','R':'w','Start':'return','Select':'backspace','Up':'up','Down':'down','Left':'left','Right':'right'},
  'core_options':{},'title':'Project NDS','subtitle':'Nintendo DS • university emulator project','background':'#11151F','panel':'#202838','accent':'#8AB4F8','text':'#E7EDF7','muted_color':'#9AAAC1'}
 LAYOUTS=('vertical','horizontal','top-large','bottom-large','top-only','bottom-only')
+SECTION_DEFAULTS={
+    'Audio':('volume','muted','mute_unfocused','audio_fast'),
+    'Controls':('keys','hotkeys','pad_buttons','gamepad'),
+    'Display':('layout','swap_screens','screen_gap','screen_filter','integer_scale','show_status','ui_scale','window_width','window_height'),
+    'Emulation':('speed','fast_speed','pause_unfocused','state_slot','auto_update'),
+    'Appearance':('title','subtitle','background','panel','accent','text','muted_color'),
+    'Core options':('core_options',),
+}
+def section_defaults(section):
+    return {key:copy.deepcopy(DEFAULTS[key]) for key in SECTION_DEFAULTS[section]}
+
 def read_config(root):
     raw=json.loads((root/'theme.json').read_text(encoding='utf-8'))
     # v0.1 used "muted" for a text color, not audio.
@@ -48,7 +59,7 @@ class Settings:
         w,h=min(self.px(1120),max(360,dw-80)),min(self.px(710),max(360,dh-100))
         self.win.geometry(f'{w}x{h}+{max(0,(dw-w)//2)}+{max(0,(dh-h)//2)}');self.win.minsize(min(w,self.px(720)),min(h,self.px(440)));self.win.protocol('WM_DELETE_WINDOW',self.close)
         self.capture=None;self.note=tk.StringVar(value='Changes are saved automatically.')
-        self.vars=[];self.tabs={};self.canvases={};self.pages={};self.nav={};self.binding_widgets={};self.conflict_colors={};self.wheel_remainder=0;self.active_page=None
+        self.vars=[];self.value_refresh={};self.numeric_editors={};self.tabs={};self.canvases={};self.pages={};self.nav={};self.binding_widgets={};self.conflict_colors={};self.wheel_remainder=0;self.active_page=None
         self.wheel_tag='ProjectNDSSettingsWheel'+str(id(self))
         for sequence in ('<MouseWheel>','<Button-4>','<Button-5>'):self.win.bind_class(self.wheel_tag,sequence,self.scroll_content)
         self.win.bind_class(self.wheel_tag,'<KeyPress>',self.on_key)
@@ -61,7 +72,9 @@ class Settings:
         except OSError:version=''
         ttk.Label(sidebar,text='Project NDS  '+version,style='SidebarMuted.TLabel').pack(side='bottom',anchor='w',pady=self.px(9))
         main=ttk.Frame(self.win,padding=self.px(20));main.pack(side='left',fill='both',expand=True)
-        self.heading=ttk.Label(main,style='Heading.TLabel');self.heading.pack(anchor='w')
+        header=ttk.Frame(main);header.pack(fill='x')
+        self.heading=ttk.Label(header,style='Heading.TLabel');self.heading.pack(side='left')
+        self.reset_button=ttk.Button(header,text='Restore defaults',command=self.confirm_reset);self.reset_button.pack(side='right')
         self.subheading=ttk.Label(main,style='Muted.TLabel');self.subheading.pack(anchor='w',pady=(self.px(3),self.px(17)))
         footer=ttk.Frame(main);footer.pack(side='bottom',fill='x',pady=(self.px(12),0))
         ttk.Label(footer,textvariable=self.note,style='Muted.TLabel',wraplength=self.px(480)).pack(side='left',fill='x',expand=True)
@@ -101,6 +114,7 @@ class Settings:
         st.map('TCombobox',fieldbackground=[('readonly',p['input']),('disabled',p['sidebar'])],foreground=[('readonly',p['text']),('disabled',p['muted'])],selectbackground=[('readonly',p['input'])],selectforeground=[('readonly',p['text'])])
         self.win.option_add('*TCombobox*Listbox.background',p['input']);self.win.option_add('*TCombobox*Listbox.foreground',p['text']);self.win.option_add('*TCombobox*Listbox.selectBackground',p['accent']);self.win.option_add('*TCombobox*Listbox.selectForeground',p['text'])
         st.configure('TEntry',fieldbackground=p['input'],foreground=p['text'],insertcolor=p['text'],padding=self.px(6))
+        st.map('TEntry',fieldbackground=[('readonly',p['input']),('disabled',p['sidebar'])],foreground=[('readonly',p['text']),('disabled',p['muted'])])
         st.configure('Horizontal.TScale',background=p['accent'],troughcolor=p['input'],sliderlength=self.px(18),bordercolor=p['card'])
         st.configure('Vertical.TScrollbar',background=p['input'],troughcolor=p['bg'],arrowcolor=p['muted'],bordercolor=p['bg'],width=self.px(12))
         st.map('Vertical.TScrollbar',background=[('active',p['hover'])])
@@ -137,6 +151,31 @@ class Settings:
         self.active_page=title;self.pages[title].pack(fill='both',expand=True)
         self.heading.configure(text=title);self.subheading.configure(text=self.PAGES[title][1])
         for name,b in self.nav.items():b.configure(style='Selected.Nav.TButton' if name==title else 'Nav.TButton')
+    def confirm_reset(self):
+        section=self.active_page
+        if not section:return
+        description='Restore only '+section.lower()+' to its original defaults? Other settings, ROMs and save files will not change.'
+        if section=='Core options':description+=' Some core settings require a ROM reload; locked options remain controlled by the frontend.'
+        win,f=self.dialog('Restore '+section+' defaults',description)
+        buttons=ttk.Frame(f);buttons.pack(fill='x')
+        def confirm():
+            win.destroy()
+            self.restore_defaults(section)
+        ttk.Button(buttons,text='Cancel',command=win.destroy).pack(side='left')
+        ttk.Button(buttons,text='Restore defaults',style='Accent.TButton',command=confirm).pack(side='right')
+        self.reveal_dialog(win)
+    def restore_defaults(self,section):
+        self.capture=None
+        try:
+            self.app.restore_section(section)
+            for key in SECTION_DEFAULTS[section]:
+                for refresh in self.value_refresh.get(key,()):refresh()
+            if section=='Controls':self.refresh_binding_conflicts()
+            if section=='Core options':self.core_tab()
+            self.note.set(section+' defaults restored.'+(' Reload ROM if required.' if section=='Core options' else ''))
+        except Exception as e:self.note.set('Restore failed: '+str(e))
+    def track(self,key,refresh):
+        self.value_refresh.setdefault(key,[]).append(refresh)
     def card(self,parent,title,description=''):
         p=self.P
         shell=tk.Frame(parent,bg=p['border'],borderwidth=0);shell.pack(fill='x',expand=False,pady=(0,self.px(12)))
@@ -180,21 +219,67 @@ class Settings:
         self.win.unbind_class(self.wheel_tag,'<KeyPress>')
         self.win.destroy();self.app.settings=None
     def changed(self,key,value):
-        try:self.app.apply_setting(key,value);self.note.set('Applied and saved: '+key)
-        except Exception as e:self.note.set(str(e))
+        try:self.app.apply_setting(key,value);self.note.set('Applied and saved: '+key);return True
+        except Exception as e:self.note.set(str(e));return False
     def row(self,f,label,widget):
         n=f.grid_size()[1];ttk.Label(f,text=label,style='Card.TLabel',wraplength=self.px(250)).grid(row=n,column=0,sticky='w',padx=(0,self.px(12)),pady=self.px(5));widget.grid(row=n,column=1,sticky='ew',pady=self.px(5))
     def check(self,f,label,key):
-        v=tk.BooleanVar(value=self.app.theme[key]);self.vars.append(v);w=ttk.Checkbutton(f,variable=v,command=lambda:self.changed(key,v.get()),style='Toggle.TCheckbutton');self.row(f,label,w);w.grid_configure(sticky='e')
+        v=tk.BooleanVar(value=self.app.theme[key]);self.vars.append(v);self.track(key,lambda:v.set(self.app.theme[key]));w=ttk.Checkbutton(f,variable=v,command=lambda:self.changed(key,v.get()),style='Toggle.TCheckbutton');self.row(f,label,w);w.grid_configure(sticky='e')
     def choice(self,f,label,key,values):
-        v=tk.StringVar(value=str(self.app.theme[key]));self.vars.append(v);w=ttk.Combobox(f,textvariable=v,values=values,state='readonly');w.bind('<<ComboboxSelected>>',lambda e:self.changed(key,v.get()));self.row(f,label,w)
+        v=tk.StringVar(value=str(self.app.theme[key]));self.vars.append(v);self.track(key,lambda:v.set(str(self.app.theme[key])));w=ttk.Combobox(f,textvariable=v,values=values,state='readonly');w.bind('<<ComboboxSelected>>',lambda e:self.changed(key,v.get()));self.row(f,label,w)
     def scale(self,f,label,key,lo,hi,step=1):
-        box=ttk.Frame(f,style='Card.TFrame');v=tk.DoubleVar(value=self.app.theme[key]);self.vars.append(v);out=ttk.Label(box,width=8,text=f'{v.get():g}',style='Card.TLabel');out.pack(side='right')
+        import math
+        box=ttk.Frame(f,style='Card.TFrame')
+        v=tk.DoubleVar(value=self.app.theme[key]);self.vars.append(v)
+        # Volume is displayed as a percentage rather than the internal 0–1 fraction.
+        unit=100 if key=='volume' else 1
+        suffix='%' if key=='volume' else ''
+        editing=False
+        def formatted(value):return f'{value*unit:g}'+suffix
+        display=tk.StringVar(value=formatted(v.get()));self.vars.append(display)
+        out=ttk.Entry(box,width=8,textvariable=display,justify='center',state='readonly',cursor='hand2')
+        out.pack(side='right',padx=(self.px(24),0))
+        def refresh():
+            nonlocal editing
+            editing=False
+            v.set(self.app.theme[key]);display.set(formatted(v.get()))
+            out.configure(state='readonly',cursor='hand2')
+        def apply(value):
+            if not self.changed(key,value):refresh();return
+            v.set(value);display.set(formatted(value))
         def update(x):
-            val=round(round(float(x)/step)*step,4);val=max(lo,min(hi,val));out.configure(text=f'{val:g}');self.changed(key,int(val) if step>=1 else val)
-        ttk.Scale(box,from_=lo,to=hi,variable=v,command=update).pack(side='left',fill='x',expand=True);self.row(f,label,box)
+            value=max(lo,min(hi,round(round(float(x)/step)*step,4)))
+            apply(int(value) if step>=1 else value)
+        slider=ttk.Scale(box,from_=lo,to=hi,variable=v,command=update)
+        slider.pack(side='left',fill='x',expand=True)
+        def begin(event=None):
+            nonlocal editing
+            editing=True
+            out.configure(state='normal',cursor='xterm')
+            display.set(f'{self.app.theme[key]*unit:g}')
+            out.focus_set();out.selection_range(0,'end')
+            return 'break'
+        def finish(event=None):
+            nonlocal editing
+            if not editing:return
+            editing=False
+            try:
+                raw=display.get().strip().removesuffix('%') if suffix else display.get().strip()
+                value=float(raw)/unit
+                if not math.isfinite(value) or not lo<=value<=hi:raise ValueError()
+                if step>=1 and not value.is_integer():raise ValueError()
+                apply(int(value) if step>=1 else value)
+            except ValueError:
+                self.note.set(f'Enter a valid number between {lo*unit:g} and {hi*unit:g}'+suffix+'.')
+            refresh()
+            return 'break'
+        def cancel(event=None):
+            refresh();return 'break'
+        out.bind('<Double-Button-1>',begin);out.bind('<Return>',finish);out.bind('<FocusOut>',finish);out.bind('<Escape>',cancel)
+        self.track(key,refresh);self.numeric_editors[key]=(out,begin,finish,cancel)
+        self.row(f,label,box)
     def entry(self,f,label,key):
-        box=ttk.Frame(f,style='Card.TFrame');v=tk.StringVar(value=self.app.theme[key]);self.vars.append(v);e=ttk.Entry(box,textvariable=v);e.pack(side='left',fill='x',expand=True);ttk.Button(box,text='Apply',command=lambda:self.changed(key,v.get())).pack(side='right');e.bind('<Return>',lambda e:self.changed(key,v.get()));self.row(f,label,box)
+        box=ttk.Frame(f,style='Card.TFrame');v=tk.StringVar(value=self.app.theme[key]);self.vars.append(v);self.track(key,lambda:v.set(self.app.theme[key]));e=ttk.Entry(box,textvariable=v);e.pack(side='left',fill='x',expand=True);ttk.Button(box,text='Apply',command=lambda:self.changed(key,v.get())).pack(side='right');e.bind('<Return>',lambda e:self.changed(key,v.get()));self.row(f,label,box)
     def binding(self,f,group,name,value,row,col):
         ttk.Label(f,text=name,style='Card.TLabel').grid(row=row,column=col,sticky='w',padx=(0,self.px(7)),pady=self.px(3))
         outline=tk.Frame(f,bg=self.P['card'],borderwidth=0,highlightthickness=0)
@@ -226,7 +311,7 @@ class Settings:
         ttk.Label(self.tabs['Controls'],text='Matching outlines indicate shared keys. All assigned actions run.',style='Muted.TLabel',wraplength=self.px(680)).pack(anchor='w',pady=(0,self.px(12)))
         f=self.section('Controls','Controller mappings','Button index: -1 disables the mapping.')
         for name,value in self.app.theme['pad_buttons'].items():
-            v=tk.StringVar(value=str(value));self.vars.append(v);w=ttk.Combobox(f,textvariable=v,values=tuple(range(-1,32)),state='readonly');w.bind('<<ComboboxSelected>>',lambda e,n=name,var=v:self.app.apply_binding('pad_buttons',n,int(var.get())));self.row(f,name,w)
+            v=tk.StringVar(value=str(value));self.vars.append(v);self.track('pad_buttons',lambda n=name,var=v:var.set(str(self.app.theme['pad_buttons'][n])));w=ttk.Combobox(f,textvariable=v,values=tuple(range(-1,32)),state='readonly');w.bind('<<ComboboxSelected>>',lambda e,n=name,var=v:self.app.apply_binding('pad_buttons',n,int(var.get())));self.row(f,name,w)
         f=self.section('Display','Screen arrangement','Choose how the two Nintendo DS screens are displayed.')
         self.choice(f,'Screen layout','layout',LAYOUTS);self.scale(f,'Screen gap (scaled pixels)','screen_gap',0,80);self.check(f,'Swap top / bottom screens','swap_screens')
         f=self.section('Display','Image and interface','Use nearest-neighbor and integer scaling for crisp pixels.')
@@ -243,7 +328,7 @@ class Settings:
         for key in ('title','subtitle'):self.entry(f,key.capitalize(),key)
         f=self.section('Appearance','Game window palette','Select a custom hexadecimal color.')
         for key in ('background','panel','accent','text','muted_color'):
-            b=ttk.Button(f,text=self.app.theme[key]);b.configure(command=lambda k=key,w=b:self.pick_color(k,w));self.row(f,key.replace('_',' ').title(),b)
+            b=ttk.Button(f,text=self.app.theme[key]);b.configure(command=lambda k=key,w=b:self.pick_color(k,w));self.track(key,lambda k=key,w=b:w.configure(text=self.app.theme[k]));self.row(f,key.replace('_',' ').title(),b)
         self.core_tab()
     def dialog(self,title,description):
         win=tk.Toplevel(self.win);win.withdraw();win.title(title);win.configure(bg=self.P['bg']);win.transient(self.win);win.resizable(False,False)
