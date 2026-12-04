@@ -12,7 +12,7 @@ release=Path(__file__).resolve().parents[2]/'release'
 sys.path.insert(0,str(release))
 # Settings needs only pygame's key-name lookup for this UI test.
 sys.modules['pygame']=SimpleNamespace(key=SimpleNamespace(key_code=lambda k:k.lower()))
-from settings import DEFAULTS, Settings, section_defaults
+from settings import DEFAULTS, Settings, section_defaults, RoundedSlider
 
 root=tk.Tk()
 root.withdraw()
@@ -54,6 +54,21 @@ try:
         before=copy.deepcopy(theme)
         win.restore_defaults('Audio')
         assert theme['volume']==DEFAULTS['volume'] and out.get()=='70%'
+        slider=next(w for w in out.master.winfo_children() if isinstance(w,RoundedSlider))
+        root.update()
+        assert slider.find_withtag('thumb')
+        coords=slider.coords(slider.find_withtag('thumb')[0])
+        assert abs((coords[2]-coords[0])-(coords[3]-coords[1]))<.001
+        assert slider.winfo_reqheight()>=win.px(32)
+        slider.choose(.25)
+        assert theme['volume']==.25 and out.get()=='25%'
+        slider.nudge(1)
+        assert theme['volume']==.26 and out.get()=='26%'
+        slider.choose(1)
+        assert theme['volume']==1 and out.get()=='100%'
+        win.restore_defaults('Audio')
+        assert out.get()=='70%'
+
         assert all(theme[k]==v for k,v in before.items() if k not in section_defaults('Audio'))
         win.restore_defaults('Controls')
         assert theme['keys']==DEFAULTS['keys'] and theme['hotkeys']==DEFAULTS['hotkeys']
