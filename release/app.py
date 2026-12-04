@@ -2,6 +2,121 @@
 import json, os, sys, time, traceback
 from pathlib import Path
 
+# Startup updater uses only the standard library, before importing the game UI.
+# The repository is fixed; saves, themes, cores, venv and executables are never assets.
+_UPDATE_FILES=frozenset(('app.py','core.py','settings.py','setup_core.py','requirements.txt','START_WINDOWS.bat','README.md','TESTING.md','LICENSE','UPDATE_0.2.md','VERSION'))
+_UPDATE_REPO='https://github.com/KingKadenx/ProjectNDS'
+_UPDATE_API='https://api.github.com/repos/KingKadenx/ProjectNDS/releases/latest'
+_startup_lock=None
+
+def _version_tuple(value):
+    import re
+    if not isinstance(value,str) or not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+',value):
+        raise ValueError('Invalid version')
+    return tuple(int(part) for part in value.split('.'))
+
+def _download(url,limit):
+    import urllib.request
+    request=urllib.request.Request(url,headers={'User-Agent':'ProjectNDS-StartupUpdater','Accept':'application/json' if url==_UPDATE_API else '*/*'})
+    with urllib.request.urlopen(request,timeout=4) as response:
+        data=response.read(limit+1)
+    if len(data)>limit:raise ValueError('Update asset exceeds size limit')
+    return data
+
+def _install_update(root,version,manifest,fetch):
+    import hashlib,re,shutil,tempfile
+    if manifest.get('version')!=version:raise ValueError('Release and manifest versions differ')
+    files=manifest.get('files')
+    if not isinstance(files,dict) or set(files)!=_UPDATE_FILES:raise ValueError('Unexpected update manifest file list')
+    changed={}
+    for name,digest in files.items():
+        if not isinstance(digest,str) or not re.fullmatch(r'[0-9a-fA-F]{64}',digest):raise ValueError('Invalid checksum')
+        path=root/name
+        if path.is_symlink() or path.exists() and not path.is_file():raise ValueError('Unsafe update target: '+name)
+        old=path.read_bytes() if path.exists() else None
+        if old is not None and hashlib.sha256(old).hexdigest()==digest.lower():
+            if name=='VERSION' and old.decode('utf-8').strip()!=version:raise ValueError('VERSION mismatch')
+            continue
+        data=fetch(name,8*1024*1024)
+        if hashlib.sha256(data).hexdigest()!=digest.lower():raise ValueError('Checksum mismatch: '+name)
+        if name=='VERSION' and data.decode('utf-8').strip()!=version:raise ValueError('VERSION mismatch')
+        if name.endswith('.py'):compile(data,name,'exec')
+        changed[name]=(old,data)
+    if not changed:return False
+    # A dependency change needs an explicit setup run, not a silent potentially broken install.
+    if 'requirements.txt' in changed:raise RuntimeError('Dependency list changed; install this release with the manual updater and refresh the environment.')
+    backup=root/'update_backups'/('startup-'+time.strftime('%Y%m%d-%H%M%S')+'-'+str(time.time_ns()))
+    backup.mkdir(parents=True)
+    for name,(old,data) in changed.items():
+        if old is not None:(backup/name).write_bytes(old)
+    done=[]
+    with tempfile.TemporaryDirectory(prefix='.nds-stage-',dir=root) as tmp:
+        stage=Path(tmp)
+        for name,(old,data) in changed.items():(stage/name).write_bytes(data)
+        try:
+            for name in sorted(changed,key=lambda n:(n=='VERSION',n)):
+                os.replace(stage/name,root/name);done.append(name)
+        except Exception:
+            for name in reversed(done):
+                old=changed[name][0]
+                if old is None:(root/name).unlink(missing_ok=True)
+                else:
+                    restore=stage/(name+'.restore');restore.write_bytes(old);os.replace(restore,root/name)
+            raise
+    # Avoid old timestamp-based bytecode when a replacement is the same size.
+    for name in changed:
+        if name.endswith('.py'):
+            for cache in (root/'__pycache__').glob(Path(name).stem+'.*.pyc'):
+                try:cache.unlink()
+                except OSError:pass
+    return True
+
+def _startup_update(root):
+    global _startup_lock
+    try:
+        cfg=json.loads((root/'theme.json').read_text(encoding='utf-8')) if (root/'theme.json').is_file() else {}
+        if cfg.get('auto_update',True) is False:return False
+        # Hold a lock for the process lifetime; another active emulator skips updating.
+        lock=open(root/'.startup-update.lock','a+b')
+        try:
+            if os.name=='nt':
+                import msvcrt
+                lock.seek(0,2)
+                if not lock.tell():lock.write(b'0');lock.flush()
+                lock.seek(0);msvcrt.locking(lock.fileno(),msvcrt.LK_NBLCK,1)
+            else:
+                import fcntl
+                fcntl.flock(lock.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except OSError:
+            lock.close();return False
+        _startup_lock=lock
+        current=(root/'VERSION').read_text(encoding='utf-8').strip()
+        release=json.loads(_download(_UPDATE_API,2*1024*1024))
+        tag=release.get('tag_name','')
+        if not tag.startswith('v'):raise ValueError('Unexpected release tag')
+        version=tag[1:]
+        if _version_tuple(version)<=_version_tuple(current):return False
+        base=_UPDATE_REPO+'/releases/download/'+tag+'/'
+        manifest=json.loads(_download(base+'manifest.json',65536))
+        result=_install_update(root,version,manifest,lambda name,limit:_download(base+name,limit))
+        if result:
+            try:(root/'startup_update.log').write_text('Updated '+current+' to '+version+'\n',encoding='utf-8')
+            except OSError:pass
+        return result
+    except Exception as exc:
+        try:(root/'startup_update.log').write_text('Update skipped; launching installed version. '+str(exc)+'\n',encoding='utf-8')
+        except OSError:pass
+        return False
+
+if __name__=='__main__' and os.environ.get('PROJECTNDS_STARTUP_CHECKED')!='1':
+    if _startup_update(Path(__file__).resolve().parent):
+        # Load the new app from disk in the same process, before importing any local modules.
+        import runpy,importlib
+        os.environ['PROJECTNDS_STARTUP_CHECKED']='1'
+        importlib.invalidate_caches()
+        runpy.run_path(str(Path(__file__).resolve()),run_name='__main__')
+        raise SystemExit(0)
+
 # Request real device pixels before SDL or Tk create any windows.
 if sys.platform == 'win32':
     os.environ.setdefault('SDL_WINDOWS_DPI_AWARENESS', 'permonitorv2')
