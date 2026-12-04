@@ -10,17 +10,17 @@ DEFAULTS={
  'volume':.7,'muted':False,'mute_unfocused':True,'pause_unfocused':False,
  'speed':1.,'fast_speed':2.,'audio_fast':True,'audio_fast_migrated':False,'screen_gap':8,'screen_filter':'nearest',
  'layout':'vertical','swap_screens':False,'integer_scale':False,'show_status':True,'ui_scale':'Auto','hidpi_initialized':False,'auto_update':True,'reopen_last_rom':True,'resume_last_state':True,'last_rom':'','cloud_enabled':False,'cloud_folder':'',
- 'window_width':900,'window_height':800,'start_fullscreen':False,'state_slot':1,'gamepad':True,
+ 'window_width':900,'window_height':800,'window_position':None,'start_fullscreen':False,'custom_layout':None,'state_slot':1,'gamepad':True,
  'pad_buttons':{'A':0,'B':1,'X':2,'Y':3,'L':4,'R':5,'Select':6,'Start':7},
  'hotkeys':{'Open':'f1','Pause':'tab','Save state':'f5','Load state':'f8','Fullscreen':'f11','Reload UI':'f12','Layout':'f6','Speed':'f7','Settings':'f2'},
  'keys':{'A':'x','B':'z','X':'s','Y':'a','L':'q','R':'w','Start':'return','Select':'backspace','Up':'up','Down':'down','Left':'left','Right':'right'},
  'slot_keys':{f'Slot {i}':f'f{i}' for i in range(1,11)},'slot_save_modifier':'Shift','slot_load_modifier':'Ctrl',
  'core_options':{},'title':'Project NDS','subtitle':'Nintendo DS • university emulator project','background':'#11151F','panel':'#202838','accent':'#8AB4F8','text':'#E7EDF7','muted_color':'#9AAAC1'}
-LAYOUTS=('vertical','horizontal','top-large','bottom-large','top-only','bottom-only')
+LAYOUTS=('vertical','horizontal','top-large','bottom-large','top-only','bottom-only','custom')
 SECTION_DEFAULTS={
     'Audio':('volume','muted','mute_unfocused','audio_fast'),
     'Controls':('keys','hotkeys','pad_buttons','gamepad','slot_keys','slot_save_modifier','slot_load_modifier'),
-    'Display':('layout','swap_screens','screen_gap','screen_filter','integer_scale','show_status','ui_scale','window_width','window_height'),
+    'Display':('layout','swap_screens','screen_gap','screen_filter','integer_scale','show_status','ui_scale','window_width','window_height','custom_layout'),
     'Emulation':('speed','fast_speed','pause_unfocused','state_slot','auto_update','reopen_last_rom','resume_last_state','cloud_enabled','cloud_folder'),
     'Appearance':('title','subtitle','background','panel','accent','text','muted_color'),
     'Core options':('core_options',),
@@ -39,6 +39,10 @@ def read_config(root):
     if not cfg.get('audio_fast_migrated'):
         cfg['audio_fast']=True;cfg['audio_fast_migrated']=True
     cfg['start_fullscreen']=cfg.get('start_fullscreen') is True
+    pos=cfg.get('window_position')
+    cfg['window_position']=list(pos) if isinstance(pos,(list,tuple)) and len(pos)==2 and all(type(x) is int and abs(x)<100000 for x in pos) else None
+    cfg['custom_layout']=validate_custom_layout(cfg.get('custom_layout'))
+    if cfg.get('layout') not in LAYOUTS or cfg['layout']=='custom' and cfg['custom_layout'] is None:cfg['layout']='vertical'
     for key in ('window_width','window_height'):
         try:cfg[key]=max(1,min(16384,int(cfg[key])))
         except (ValueError,TypeError,OverflowError):cfg[key]=DEFAULTS[key]
@@ -49,6 +53,18 @@ def read_config(root):
         if cfg[key] not in ('Shift','Ctrl','Alt','Shift+Ctrl','Shift+Alt','Ctrl+Alt'):cfg[key]=default
     if cfg['slot_save_modifier']==cfg['slot_load_modifier']:cfg['slot_load_modifier']='Ctrl' if cfg['slot_save_modifier']!='Ctrl' else 'Shift'
     return cfg
+
+def validate_custom_layout(value):
+    import math
+    if not isinstance(value,list) or len(value)!=2:return None
+    result=[]
+    for item in value:
+        if not isinstance(item,(list,tuple)) or len(item)!=5:return None
+        try:x,y,w,h,a=map(float,item)
+        except (ValueError,TypeError,OverflowError):return None
+        if not all(math.isfinite(v) for v in (x,y,w,h,a)) or not 0<=x<=1 or not 0<=y<=1 or not .001<=w<=10 or not .001<=h<=10:return None
+        result.append([x,y,w,h,a%360])
+    return result
 
 def save_config(root,cfg):
     p=root/'theme.json';tmp=p.with_suffix('.json.tmp');tmp.write_text(json.dumps(cfg,indent=2,ensure_ascii=False)+'\n',encoding='utf-8');os.replace(tmp,p)
@@ -624,7 +640,7 @@ class Settings:
         except Exception as e:self.note.set(str(e))
         self.refresh_pad_labels()
     def build_display(self):
-        f=self.section('Display','Screen arrangement','Choose how the two Nintendo DS screens are displayed.')
+        f=self.section('Display','Screen arrangement','Choose a preset or right-click Layout in the game window to edit both screens independently. Custom layout uses its own screen positions and sizes.')
         self.choice(f,'Screen layout','layout',LAYOUTS);self.scale(f,'Screen gap (scaled pixels)','screen_gap',0,80);self.check(f,'Swap top / bottom screens','swap_screens')
         f=self.section('Display','Image and interface','Use nearest-neighbor and integer scaling for crisp pixels.')
         self.choice(f,'Interface scale (reopen Settings to resize)','ui_scale',('Auto','75%','100%','125%','150%','175%','200%','225%','250%','300%'));self.choice(f,'Image filter','screen_filter',('nearest','linear'));self.check(f,'Integer scaling','integer_scale');self.check(f,'Show status footer','show_status')
