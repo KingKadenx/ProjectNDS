@@ -12,7 +12,7 @@ release=Path(__file__).resolve().parents[2]/'release'
 sys.path.insert(0,str(release))
 # Settings needs only pygame's key-name lookup for this UI test.
 sys.modules['pygame']=SimpleNamespace(key=SimpleNamespace(key_code=lambda k:k.lower()))
-from settings import DEFAULTS, Settings, section_defaults, RoundedSlider, pad_labels, pad_pressed, speed_fraction, speed_from_fraction, display_version, pad_stick, pad_stylus_pressed, pad_semantic_binding
+from settings import DEFAULTS, Settings, section_defaults, RoundedSlider, pad_labels, pad_pressed, speed_fraction, speed_from_fraction, display_version, pad_stick, pad_stylus_pressed, pad_semantic_binding, PadContacts, TOUCHPAD_BINDINGS
 from core import Core, normalize_cheat, validate_cheats
 
 root=tk.Tk()
@@ -45,6 +45,7 @@ try:
         assert win.slot_column.master is win.pad_column.master
         assert win.pad_widgets['A'][2].instate(['disabled'])
         assert win.pad_widgets['Stylus tap'][0].get()=='R3 (automatic)'
+        assert 'Touchpad Left' in win.pad_widgets['A'][1]['values'] and 'Touchpad Right' in win.pad_widgets['Stylus tap'][1]['values']
         assert 'stylus_speed' in win.numeric_editors and 'stylus_deadzone' in win.numeric_editors
         app.pad_info={7:{'name':'DualSense Wireless Controller','labels':pad_labels('DualSense Wireless Controller',{'a':'b1','b':'b2','x':'b0','rightshoulder':'b5','lefttrigger':'a4'},8)}}
         win.refresh_pad_devices()
@@ -502,12 +503,12 @@ def test_virtual_stylus():
     # Exercise actual app controller polling, independent of mouse and keyboard.
     clock=[10.]
     ids={name:i for i,name in enumerate(('Up','Down','Left','Right','A'))}
-    methods=[n for n in app_class.body if isinstance(n,ast.FunctionDef) and n.name in ('controller_input','stylus_geometry','update_stylus')]
+    methods=[n for n in app_class.body if isinstance(n,ast.FunctionDef) and n.name in ('controller_input','stylus_geometry','update_stylus','pad_binding_pressed','touchpad_event','pad_active')]
     ns.update({'time':SimpleNamespace(monotonic=lambda:clock[0]),'pg':SimpleNamespace(error=RuntimeError,key=SimpleNamespace(get_focused=lambda:True)),
-        'IDS':ids,'pad_pressed':pad_pressed,'pad_stick':pad_stick,'pad_semantic_binding':pad_semantic_binding,'pad_stylus_pressed':pad_stylus_pressed})
+        'IDS':ids,'pad_pressed':pad_pressed,'pad_stick':pad_stick,'pad_semantic_binding':pad_semantic_binding,'pad_stylus_pressed':pad_stylus_pressed,'TOUCHPAD_BINDINGS':TOUCHPAD_BINDINGS})
     exec(compile(ast.Module(body=methods,type_ignores=[]),'stylus-poll-test','exec'),ns)
     app=SimpleNamespace(theme=copy.deepcopy(DEFAULTS),settings=None,core=object(),frame=object(),layout='custom',layout_edit=False,
-        speed_popup=False,restoring=False,paused=False,custom_geometry=[geometry,geometry],touch_rect=None,joys={1:joy},pad_info={1:{'mapping':mapping}},
+        speed_popup=False,restoring=False,paused=False,custom_geometry=[geometry,geometry],touch_rect=None,joys={1:joy},pad_info={1:{'mapping':mapping,'labels':{}}},pad_contacts=PadContacts(),
         stylus_clock=10.,stylus_position=(.5,.5),stylus_visible=False,stylus_down=False,stylus_pending=False,stylus_device=None)
     for method in methods:setattr(app,method.name,ns[method.name].__get__(app))
     buttons=app.controller_input()
@@ -516,6 +517,21 @@ def test_virtual_stylus():
     assert app.stylus_visible and app.stylus_down and app.stylus_pending and app.stylus_position!=(.5,.5)
     app.stylus_pending=False;pressed.clear();clock[0]+=.02;app.update_stylus()
     assert not app.stylus_down and not app.stylus_pending
+    # pygame-ce's native event attributes are instance_id/touch_id/finger_id.
+    ns['pg'].CONTROLLERTOUCHPADDOWN=100;ns['pg'].CONTROLLERTOUCHPADMOTION=101;ns['pg'].CONTROLLERTOUCHPADUP=102
+    app.theme['pad_buttons']['A']='touchpad-left';app.theme['pad_buttons']['Stylus tap']='touchpad-right'
+    def contact(event_type,x,finger=0,device=1):
+        assert app.touchpad_event(SimpleNamespace(type=event_type,instance_id=device,touch_id=0,finger_id=finger,x=x))
+    contact(100,.2);contact(101,.8)
+    assert app.pad_active(1)=={'touchpad-left'} and ids['A'] in app.controller_input()
+    contact(100,.8,1);app.update_stylus()
+    assert app.stylus_down and app.pad_active(1)=={'touchpad-left','touchpad-right'}
+    contact(102,.8);contact(102,.8,1)
+    assert app.pad_active(1)=={'touchpad-left','touchpad-right'} # very short taps survive polling
+    clock[0]+=.11;app.update_stylus()
+    assert not app.pad_active(1) and not app.stylus_down
+    contact(100,.8,device=2);assert not app.pad_active(1)
+    contact(100,.1);app.pad_contacts.clear(1);assert not app.pad_active(1)
     app.layout_edit=True;pressed.add(9);app.update_stylus()
     assert not app.stylus_down and not app.stylus_pending
 test_virtual_stylus()
