@@ -161,7 +161,7 @@ import tkinter as tk
 from tkinter import filedialog
 import pygame as pg
 import numpy as np
-from core import Core
+from core import Core,GoogleDrive
 from settings import Settings,read_config,save_config,core_locked,LAYOUTS,section_defaults
 ROOT=Path(__file__).resolve().parent
 IDS={'B':0,'Y':1,'Select':2,'Start':3,'Up':4,'Down':5,'Left':6,'Right':7,'A':8,'X':9,'L':10,'R':11}
@@ -379,10 +379,10 @@ class App:
         if not self.theme.get('cloud_enabled',False) or not self.core:return ''
         try:
             if slot is not None:self.core.queue_cloud_state(slot)
-            folder=self.theme.get('cloud_folder','')
-            if not folder:raise OSError('Select your Google Drive folder first')
-            copied,imported=self.core.sync_cloud(folder,import_remote=import_remote)
-            result=f'Cloud folder: {copied} copied, {imported} restored'
+            drive=GoogleDrive()
+            if not drive.connected():raise RuntimeError('Sign in to Google in Settings → Emulation')
+            copied,imported=drive.sync(self.core,import_remote=import_remote)
+            result=f'Google Drive: {copied} uploaded, {imported} restored'
         except Exception as exc:
             result='Cloud sync pending: '+str(exc)+' (local saves safe)'
         if not quiet:self.msg(result)
