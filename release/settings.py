@@ -361,7 +361,7 @@ class Settings:
         ttk.Button(buttons,text='Restore defaults',style='Accent.TButton',command=confirm).pack(side='right')
         self.reveal_dialog(win)
     def restore_defaults(self,section):
-        self.capture=None
+        self.cancel_pad_record();self.capture=None
         try:
             self.app.restore_section(section)
             for key in SECTION_DEFAULTS[section]:
@@ -429,8 +429,8 @@ class Settings:
         n=f.grid_size()[1];ttk.Label(f,text=label,style='Card.TLabel',wraplength=self.px(250)).grid(row=n,column=0,sticky='w',padx=(0,self.px(12)),pady=self.px(5));widget.grid(row=n,column=1,sticky='ew',pady=self.px(5))
     def check(self,f,label,key):
         v=tk.BooleanVar(value=self.app.theme[key]);self.vars.append(v);self.track(key,lambda:v.set(self.app.theme[key]));w=ttk.Checkbutton(f,variable=v,command=lambda:self.changed(key,v.get()),style='Toggle.TCheckbutton');self.row(f,label,w);w.grid_configure(sticky='e')
-    def choice(self,f,label,key,values):
-        v=tk.StringVar(value=str(self.app.theme[key]));self.vars.append(v);self.track(key,lambda:v.set(str(self.app.theme[key])));w=ttk.Combobox(f,textvariable=v,values=values,state='readonly');w.bind('<<ComboboxSelected>>',lambda e:v.set(self.app.theme[key]) if not self.changed(key,v.get()) else None);self.row(f,label,w)
+    def choice(self,f,label,key,values,width=20):
+        v=tk.StringVar(value=str(self.app.theme[key]));self.vars.append(v);self.track(key,lambda:v.set(str(self.app.theme[key])));w=ttk.Combobox(f,textvariable=v,values=values,state='readonly',width=width);w.bind('<<ComboboxSelected>>',lambda e:v.set(self.app.theme[key]) if not self.changed(key,v.get()) else None);self.row(f,label,w)
     def scale(self,f,label,key,lo,hi,step=1):
         import math
         box=ttk.Frame(f,style='Card.TFrame')
@@ -520,7 +520,7 @@ class Settings:
         slot_column.grid(row=0,column=0,sticky='nsew',padx=(0,self.px(8)));pad_column.grid(row=0,column=1,sticky='nsew')
         self.slot_column=slot_column;self.pad_column=pad_column
         def lower_layout(e):
-            narrow=e.width<self.px(520)
+            narrow=e.width<self.px(650)
             if getattr(self,'lower_narrow',None)==narrow:return
             self.lower_narrow=narrow
             slot_column.grid_configure(row=0,column=0,columnspan=2 if narrow else 1,padx=0 if narrow else (0,self.px(8)))
@@ -528,7 +528,7 @@ class Settings:
         lower.bind('<Configure>',lower_layout)
         slots=self.card(slot_column,'Save-state slot shortcuts','Edit slot keys and save/load modifiers.')
         modifiers=('Shift','Ctrl','Alt','Shift+Ctrl','Shift+Alt','Ctrl+Alt')
-        self.choice(slots,'Save modifier','slot_save_modifier',modifiers);self.choice(slots,'Load modifier','slot_load_modifier',modifiers)
+        self.choice(slots,'Save modifier','slot_save_modifier',modifiers,width=11);self.choice(slots,'Load modifier','slot_load_modifier',modifiers,width=11)
         for name,value in self.app.theme['slot_keys'].items():self.binding(slots,'slot_keys',name,value,slots.grid_size()[1],0)
         self.refresh_binding_conflicts()
         ttk.Label(self.tabs['Controls'],text='Matching outlines indicate shared keys. All assigned actions run.',style='Muted.TLabel',wraplength=self.px(680)).pack(anchor='w',pady=(0,self.px(12)))
