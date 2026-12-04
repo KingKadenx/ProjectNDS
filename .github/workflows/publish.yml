@@ -29,6 +29,9 @@ jobs:
         run: |
           python3 - <<'PY'
           import json, os, pathlib, re
+          if not os.environ.get("PROJECTNDS_GOOGLE_OAUTH_JSON"):
+              print("No bundled desktop client configured; existing local OAuth credentials remain supported.")
+              raise SystemExit(0)
           try:
               raw = json.loads(os.environ["PROJECTNDS_GOOGLE_OAUTH_JSON"])
               cfg = raw["installed"]
