@@ -163,7 +163,7 @@ import pygame as pg
 import numpy as np
 from core import Core,GoogleDrive,atomic
 from concurrent.futures import ThreadPoolExecutor
-from settings import Settings,read_config,save_config,core_locked,LAYOUTS,section_defaults
+from settings import Settings,read_config,save_config,core_locked,LAYOUTS,section_defaults,open_speed_popup
 ROOT=Path(__file__).resolve().parent
 IDS={'B':0,'Y':1,'Select':2,'Start':3,'Up':4,'Down':5,'Left':6,'Right':7,'A':8,'X':9,'L':10,'R':11}
 
@@ -241,7 +241,7 @@ class App:
         self.core=None;self.sound=None;self.rom=None;self.paused=False;self.fast=False;self.running=True;self.full=False;self.layout=self.theme['layout'];self.frame=None;self.rects=[];self.touch_rect=None;self.next_frame=0.;self.notice='Open an .nds ROM to begin';self.notice_until=0;self.last_frame_obj=None;self.last_message_count=0
         self.clock=pg.time.Clock()
         self.tk=tk.Tk();self.tk.withdraw();self.tk.attributes('-topmost',True)
-        self.update_busy=False;self.restart_args=None
+        self.update_busy=False;self.restart_args=None;self.restoring=False;self.speed_popup=None
         self.io=ThreadPoolExecutor(max_workers=1,thread_name_prefix='NDS-cloud');self.disk=ThreadPoolExecutor(max_workers=1,thread_name_prefix='NDS-save');self.job=None;self.pending=[];self.ui_cache_key=None;self.text_cache={};self.scaled_cache={}
         self.settings=None;self.joys={};pg.joystick.init();self.update_title();self.sync_joysticks()
     def px(self,n):return max(1,round(n*self.ui_factor)) if n>0 else round(n*self.ui_factor)
@@ -279,10 +279,24 @@ class App:
             if name in IDS:self.keymap.setdefault(pg.key.key_code(key),set()).add(IDS[name])
         for name,key in self.theme['hotkeys'].items():
             self.hotkeys.setdefault(pg.key.key_code(key),[]).append(name)
+        self.slot_hotkeys={pg.key.key_code(key):int(name.split()[-1]) for name,key in self.theme['slot_keys'].items()}
     def apply_binding(self,group,name,key):
         if group!='pad_buttons':pg.key.key_code(key)  # validate before changing config
+        if group=='slot_keys':
+            if key in ('left shift','right shift','left ctrl','right ctrl','left alt','right alt'):raise ValueError('Choose a non-modifier key for the slot.')
+            if any(n!=name and pg.key.key_code(k)==pg.key.key_code(key) for n,k in self.theme[group].items()):raise ValueError('That key is already assigned to another save slot.')
         self.theme[group][name]=key;self.rebind();save_config(ROOT,self.theme)
-    def dispatch_hotkeys(self,key):
+    def dispatch_hotkeys(self,key,mod=0):
+        modifier='+'.join(name for name,mask in (('Shift',pg.KMOD_SHIFT),('Ctrl',pg.KMOD_CTRL),('Alt',pg.KMOD_ALT)) if mod&mask)
+        if modifier:
+            slot=self.slot_hotkeys.get(key)
+            if slot is not None and modifier in (self.theme['slot_save_modifier'],self.theme['slot_load_modifier']):
+                if self.core and self.job is None:
+                    self.apply_setting('state_slot',slot)
+                    self.action('Save state' if modifier==self.theme['slot_save_modifier'] else 'Load state')
+                return
+            # Modified keys must not accidentally trigger Open, Settings, etc.
+            return
         # Snapshot the list: a shortcut may reload the configuration.
         # Save runs before Load when both share a key, explicitly and predictably.
         actions=list(self.hotkeys.get(key,()))
@@ -290,11 +304,17 @@ class App:
             actions.remove('Save state');actions.insert(actions.index('Load state'),'Save state')
         for name in actions:self.action(name)
     def apply_setting(self,key,value):
+        if key in ('slot_save_modifier','slot_load_modifier'):
+            other='slot_load_modifier' if key=='slot_save_modifier' else 'slot_save_modifier'
+            if value==self.theme[other]:raise ValueError('Save and load modifiers must differ.')
         self.theme[key]=value
         if key=='layout':self.layout=value
         if key in ('window_width','window_height') and not self.full:self.screen=pg.display.set_mode((self.theme['window_width'],self.theme['window_height']),pg.RESIZABLE)
         if key=='volume' and self.sound:self.sound.set_volume(value)
         if key in ('speed','fast_speed'):self.next_frame=time.monotonic()
+        if key=='fast_speed' and self.speed_popup is not None and self.speed_popup.winfo_exists():self.speed_popup.refresh_speed()
+        if key in ('fast_speed','state_slot') and self.settings:
+            for refresh in self.settings.value_refresh.get(key,()):refresh()
         if key=='title':self.update_title()
         if key=='ui_scale':self.refresh_ui()
         if key in ('muted','mute_unfocused','audio_fast'):self.sync_audio()
@@ -334,6 +354,7 @@ class App:
                 self.refresh_ui()
             elif section=='Emulation':
                 self.fast=False;self.next_frame=time.monotonic();self.sync_audio()
+                if self.speed_popup is not None and self.speed_popup.winfo_exists():self.speed_popup.refresh_speed()
             elif section=='Appearance':self.update_title()
         save_config(ROOT,self.theme)
     def apply_core_option(self,key,value):
@@ -341,8 +362,8 @@ class App:
         if core_locked(key,self.core.option_defs[key]):raise ValueError('Option controlled by the frontend')
         self.core.set_option(key,value);self.theme['core_options'][key]=value;save_config(ROOT,self.theme)
     def sync_audio(self):
-        if self.sound:self.sound.set_speed(self.multiplier());self.sound.set_silent(self.theme['muted'] or (self.theme['mute_unfocused'] and not pg.key.get_focused()) or (not self.theme['audio_fast'] and self.multiplier()!=1) or self.paused)
-    def multiplier(self):return self.theme['fast_speed'] if self.fast else self.theme['speed']
+        if self.sound:self.sound.set_speed(self.multiplier());self.sound.set_silent(self.theme['muted'] or (self.theme['mute_unfocused'] and not pg.key.get_focused()) or (not self.theme['audio_fast'] and self.multiplier()!=1) or self.paused or self.restoring)
+    def multiplier(self):return self.theme['fast_speed'] if self.fast else 1.
     def sync_joysticks(self):
         for i in range(pg.joystick.get_count()):
             j=pg.joystick.Joystick(i);j.init();self.joys[j.get_instance_id()]=j
@@ -461,13 +482,13 @@ class App:
         # The core is exclusively owned by the restore worker while paused.
         # SDL/Tk remain on the UI thread, and no retro_run can overlap a restore.
         if self.job is not None:return False
-        was_paused=self.paused;self.paused=True
+        self.restoring=True
         if self.sound:self.sound.clear()
         def guarded():
             try:return True,work()
             except Exception as e:return False,str(e)
         def finish(result):
-            self.paused=was_paused;self.next_frame=time.monotonic()
+            self.restoring=False;self.next_frame=time.monotonic()
             ok,value=result
             if ok:
                 self.frame=None;self.last_frame_obj=None;self.scaled_cache.clear()
@@ -746,22 +767,25 @@ class App:
                 if e.type==pg.QUIT:self.running=False
                 elif e.type==pg.DROPFILE:self.load(e.file)
                 elif e.type==pg.KEYDOWN:
-                    self.dispatch_hotkeys(e.key)
+                    self.dispatch_hotkeys(e.key,e.mod)
                 elif e.type==pg.WINDOWFOCUSLOST:
                     if self.sound and self.theme['mute_unfocused']:self.sound.set_silent(True)
                     if self.core and self.job is None:self.core.buttons.clear();self.core.touch=(0,0,False)
                 elif e.type==pg.JOYDEVICEADDED:self.sync_joysticks()
                 elif e.type==pg.JOYDEVICEREMOVED:self.joys.pop(e.instance_id,None)
-                elif e.type==pg.MOUSEBUTTONDOWN and e.button==1:
+                elif e.type==pg.MOUSEBUTTONDOWN and e.button in (1,3):
                     for r,name in self.rects:
-                        if r.collidepoint(e.pos):self.action(name);break
+                        if r.collidepoint(e.pos):
+                            if e.button==1:self.action(name)
+                            elif name=='Speed':open_speed_popup(self)
+                            break
             if not self.running:break
             self.sync_audio()
-            if self.core and not self.paused and not (self.theme['pause_unfocused'] and not pg.key.get_focused()):
+            if self.core and not self.paused and not self.restoring and not (self.theme['pause_unfocused'] and not pg.key.get_focused()):
                 now=time.monotonic();rate=(self.core.av.timing.fps or 59.898)*self.multiplier();period=1/rate
                 if now-self.next_frame>.15:self.next_frame=now
                 steps=0
-                while time.monotonic()>=self.next_frame and steps<4 and (steps==0 or time.monotonic()-now<.008):
+                while time.monotonic()>=self.next_frame and steps<max(4,int(self.multiplier())+1) and (steps==0 or time.monotonic()-now<.008):
                     keys=pg.key.get_pressed();focused=pg.key.get_focused();self.core.buttons={v for k,values in self.keymap.items() if focused and keys[k] for v in values}
                     if focused:self.core.buttons.update(self.controller_input())
                     # libretro pointer coordinates span the whole stacked core framebuffer, not just the bottom screen.
@@ -782,7 +806,9 @@ class App:
             now=time.monotonic()
             if events or now>=next_draw:
                 self.draw();next_draw=now+1/120
-            self.clock.tick(240)
+            # At high requested speeds, don't artificially sleep while the
+            # core is behind; keep the per-iteration work budget above.
+            self.clock.tick(0 if self.core and not self.paused and not self.restoring and self.multiplier()>4 and time.monotonic()>=self.next_frame else 240)
     def close(self):
         try:
             self.disk.shutdown(wait=True);self.io.shutdown(wait=True)
