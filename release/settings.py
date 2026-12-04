@@ -4,7 +4,7 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, colorchooser, messagebox, filedialog
 import pygame as pg
-from core import normalize_cheat
+from core import normalize_cheat,GoogleDrive
 
 DEFAULTS={
  'volume':.7,'muted':False,'mute_unfocused':True,'pause_unfocused':False,
@@ -353,6 +353,7 @@ class Settings:
         if units:canvas.yview_scroll(units,'units')
         return 'break'
     def close(self):
+        if getattr(self,'google_cancel',None) is not None:self.google_cancel.set()
         for sequence in ('<MouseWheel>','<Button-4>','<Button-5>'):self.win.unbind_class(self.wheel_tag,sequence)
         self.win.unbind_class(self.wheel_tag,'<KeyPress>')
         self.win.destroy();self.app.settings=None
@@ -464,36 +465,82 @@ class Settings:
         self.check(f,'Reopen last ROM on launch','reopen_last_rom');self.check(f,'Load most recent save state','resume_last_state')
         f=self.section('Emulation','Automatic updates','Check the official project repository at startup. Offline launches still work.')
         self.check(f,'Update automatically on launch','auto_update')
-        f=self.section('Emulation','Cloud saves · Google Drive','Use Google Drive for desktop and choose its My Drive folder. Save states are copied to a dedicated Project NDS Cloud Saves folder; local copies are retained.')
+        f=self.section('Emulation','Cloud saves · Google Drive','Sign in with your Google account using your browser. Project NDS creates its own Drive folder and only accesses files authorized for this app.')
         self.check(f,'Enable cloud save states','cloud_enabled')
-        cloud_path=tk.StringVar(value=self.app.theme['cloud_folder'] or 'No folder selected');self.vars.append(cloud_path)
-        self.track('cloud_folder',lambda:cloud_path.set(self.app.theme['cloud_folder'] or 'No folder selected'))
-        ttk.Label(f,textvariable=cloud_path,style='CardMuted.TLabel',wraplength=self.px(500)).grid(row=f.grid_size()[1],column=0,columnspan=2,sticky='w',pady=self.px(7))
+        self.google_status=tk.StringVar(value='Not signed in');self.vars.append(self.google_status)
+        self.google_cancel=None
+        ttk.Label(f,textvariable=self.google_status,style='CardMuted.TLabel',wraplength=self.px(500)).grid(row=f.grid_size()[1],column=0,columnspan=2,sticky='w',pady=self.px(7))
         actions=ttk.Frame(f,style='Card.TFrame');actions.grid(row=f.grid_size()[1],column=0,columnspan=2,sticky='ew')
-        ttk.Button(actions,text='Choose Drive folder',command=self.choose_cloud_folder).pack(side='left',padx=(0,self.px(8)))
+        self.google_signin=ttk.Button(actions,text='Sign in with Google',style='Accent.TButton',command=self.sign_in_google);self.google_signin.pack(side='left',padx=(0,self.px(8)))
+        ttk.Button(actions,text='Disconnect',command=self.disconnect_google).pack(side='left',padx=(0,self.px(8)))
         ttk.Button(actions,text='Sync now',command=self.sync_cloud_now).pack(side='left')
+        config=ttk.Frame(f,style='Card.TFrame');config.grid(row=f.grid_size()[1],column=0,columnspan=2,sticky='ew',pady=self.px(8))
+        ttk.Button(config,text='Import OAuth client JSON',command=self.configure_google).pack(side='left')
+        ttk.Button(config,text='Google Cloud setup',command=self.open_google_setup).pack(side='left',padx=self.px(8))
+        self.refresh_google_status()
         f=self.section('Appearance','Application identity')
         for key in ('title','subtitle'):self.entry(f,key.capitalize(),key)
         f=self.section('Appearance','Game window palette','Select a custom hexadecimal color.')
         for key in ('background','panel','accent','text','muted_color'):
             b=ttk.Button(f,text=self.app.theme[key]);b.configure(command=lambda k=key,w=b:self.pick_color(k,w));self.track(key,lambda k=key,w=b:w.configure(text=self.app.theme[k]));self.row(f,key.replace('_',' ').title(),b)
         self.core_tab();self.cheat_tab()
-    def choose_cloud_folder(self):
-        parent=filedialog.askdirectory(parent=self.win,title='Choose Google Drive / My Drive (or existing Project NDS Cloud Saves folder)',mustexist=True)
-        if not parent:return
+    def refresh_google_status(self):
         try:
-            folder=Path(parent).resolve()
-            if folder.name!='Project NDS Cloud Saves':folder=folder/'Project NDS Cloud Saves'
-            folder.mkdir(exist_ok=True)
-            if not self.changed('cloud_folder',str(folder)):return
-            if not self.changed('cloud_enabled',True):return
-            for key in ('cloud_folder','cloud_enabled'):
-                for refresh in self.value_refresh.get(key,()):refresh()
-            self.sync_cloud_now()
-        except OSError as exc:self.note.set('Could not configure cloud folder: '+str(exc))
+            drive=GoogleDrive()
+            if drive.connected():
+                user=drive.read_token().get('account',{})
+                self.google_status.set('Connected: '+(user.get('emailAddress') or user.get('displayName') or 'Google account'))
+            elif drive.configured():self.google_status.set('Ready to sign in with Google.')
+            else:self.google_status.set('First-time setup: import a Desktop OAuth client JSON.')
+        except Exception as e:self.google_status.set(str(e))
+    def open_google_setup(self):
+        import webbrowser
+        webbrowser.open('https://console.cloud.google.com/auth/clients')
+    def configure_google(self):
+        if self.google_cancel is not None:return
+        path=filedialog.askopenfilename(parent=self.win,title='Import Desktop OAuth credentials',filetypes=[('Google OAuth JSON','*.json')])
+        if not path:return
+        try:
+            GoogleDrive().configure(path);self.refresh_google_status();self.note.set('OAuth client configured on this PC.')
+        except Exception as e:self.note.set(str(e))
+    def sign_in_google(self):
+        import threading,queue
+        if self.google_cancel is not None:return
+        try:
+            drive=GoogleDrive();drive.credentials()
+        except Exception as e:self.note.set(str(e));return
+        cancel=threading.Event();self.google_cancel=cancel
+        result=queue.Queue()
+        self.google_status.set('Complete Google sign-in in your browser.')
+        self.google_signin.configure(text='Cancel sign-in',command=cancel.set)
+        def work():
+            try:result.put((True,drive.sign_in(cancel)))
+            except Exception as e:result.put((False,str(e)))
+        threading.Thread(target=work,daemon=True).start()
+        def poll():
+            if not self.win.winfo_exists():cancel.set();return
+            try:ok,value=result.get_nowait()
+            except queue.Empty:
+                self.win.after(150,poll);return
+            self.google_cancel=None
+            self.google_signin.configure(text='Sign in with Google',command=self.sign_in_google)
+            self.refresh_google_status()
+            if ok:
+                self.changed('cloud_enabled',True)
+                for refresh in self.value_refresh.get('cloud_enabled',()):refresh()
+                self.sync_cloud_now()
+            else:self.note.set(value)
+        self.win.after(150,poll)
+    def disconnect_google(self):
+        if self.google_cancel is not None:self.google_cancel.set();return
+        try:
+            GoogleDrive().disconnect();self.changed('cloud_enabled',False)
+            for refresh in self.value_refresh.get('cloud_enabled',()):refresh()
+            self.refresh_google_status();self.note.set('Disconnected locally. Existing Drive saves were retained.')
+        except Exception as e:self.note.set(str(e))
     def sync_cloud_now(self):
         if not self.app.theme.get('cloud_enabled'):self.note.set('Enable cloud saves first.');return
-        if not self.app.core:self.note.set('Cloud folder configured. Open a ROM to sync its save states.');return
+        if not self.app.core:self.note.set('Google account configured. Open a ROM to sync its save states.');return
         result=self.app.sync_cloud_states()
         self.note.set(result or 'No cloud sync performed.')
     def dialog(self,title,description):
