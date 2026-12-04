@@ -104,9 +104,85 @@ class RoundedSlider(tk.Canvas):
     def nudge(self,direction):
         return self.choose(self.variable.get()+direction*self.step)
 
+class SidebarItem(tk.Canvas):
+    """Font-independent, uniformly aligned navigation artwork."""
+    def __init__(self,parent,title,icon,command,px,palette):
+        super().__init__(parent,width=px(196),height=px(44),bg=palette['sidebar'],highlightthickness=0,borderwidth=0,takefocus=True,cursor='hand2')
+        self.title=title;self.icon=icon;self.command=command;self.px=px;self.palette=palette
+        self.selected=False;self.hover=False
+        self.bind('<Configure>',self.redraw);self.bind('<FocusIn>',self.redraw);self.bind('<FocusOut>',self.redraw)
+        self.bind('<Enter>',lambda e:self.set_hover(True));self.bind('<Leave>',lambda e:self.set_hover(False))
+        self.bind('<Button-1>',self.activate);self.bind('<Return>',self.activate);self.bind('<space>',self.activate)
+    def activate(self,event=None):
+        self.focus_set();self.command();return 'break'
+    def set_selected(self,value):
+        self.selected=value;self.redraw()
+    def set_hover(self,value):
+        self.hover=value;self.redraw()
+    def rounded(self,x1,y1,x2,y2,r,color):
+        r=min(r,(x2-x1)/2,(y2-y1)/2)
+        self.create_rectangle(x1+r,y1,x2-r,y2,fill=color,outline='',tags='highlight')
+        self.create_rectangle(x1,y1+r,x2,y2-r,fill=color,outline='',tags='highlight')
+        for x in (x1,x2-2*r):
+            for y in (y1,y2-2*r):
+                self.create_oval(x,y,x+2*r,y+2*r,fill=color,outline='',tags='highlight')
+    def redraw(self,event=None):
+        p=self.px;w=self.winfo_width();h=self.winfo_height()
+        if w<=1 or h<=1:return
+        self.delete('all')
+        palette=self.palette
+        if self.selected or self.hover:
+            self.rounded(p(1),p(2),w-p(1),h-p(2),p(9), '#216FBE' if self.selected else palette['hover'])
+        color='#F0F5FF' if self.selected else palette['text']
+        # All symbols use the same 24x24 coordinate system and left column.
+        ox=p(12);oy=(h-p(24))/2;scale=p(24)/24
+        def points(coords):
+            return [ox+x*scale if i%2==0 else oy+x*scale for i,x in enumerate(coords)]
+        def line(*coords,**kwargs):
+            self.create_line(*points(coords),fill=color,width=max(1,1.8*scale),capstyle='round',joinstyle='round',tags='icon',**kwargs)
+        def oval(x1,y1,x2,y2,fill=''):
+            self.create_oval(*points((x1,y1,x2,y2)),outline=color,fill=fill,width=max(1,1.8*scale),tags='icon')
+        def polygon(*coords,fill=''):
+            self.create_polygon(*points(coords),outline=color,fill=fill,width=max(1,1.8*scale),joinstyle='round',tags='icon')
+        name=self.icon
+        if name=='speaker':
+            polygon(3,9,7,9,12,5,12,19,7,15,3,15)
+            line(15,8,17,10,17,14,15,16,smooth=True)
+            line(18,4,22,8,22,16,18,20,smooth=True)
+        elif name=='gamepad':
+            polygon(6,5,18,5,21,8,22,16,20,19,17,18,14,15,10,15,7,18,4,19,2,16,3,8)
+            line(7,8,7,14);line(4,11,10,11)
+            oval(15,8,17,10,color);oval(18,11,20,13,color)
+        elif name=='monitor':
+            polygon(2,4,22,4,22,17,2,17)
+            line(12,17,12,21);line(7,21,17,21)
+        elif name=='gear':
+            import math
+            gear=[]
+            for i in range(32):
+                a=2*math.pi*i/32;rad=10 if i%4 in (1,2) else 8
+                gear.extend((12+rad*math.cos(a),12+rad*math.sin(a)))
+            polygon(*gear);oval(9,9,15,15)
+        elif name=='brush':
+            polygon(9,12,18,3,21,3,21,6,12,15)
+            line(9,12,12,15)
+            polygon(9,13,12,16,11,19,8,21,2,22,4,19,5,15)
+        elif name=='chip':
+            polygon(5,5,19,5,19,19,5,19);polygon(9,9,15,9,15,15,9,15)
+            for pos in (8,12,16):
+                line(pos,2,pos,5);line(pos,19,pos,22)
+                line(2,pos,5,pos);line(19,pos,22,pos)
+        elif name=='shark':
+            # Tail, dorsal fin, streamlined body, gill and eye.
+            polygon(2,5,7,10,10,8,13,2,15,9,19,10,22,13,19,16,14,18,11,21,10,17,7,15,2,20,4,13)
+            oval(17,11,18.5,12.5,color);line(15,13,14,16)
+        self.create_text(p(48),h/2,anchor='w',text=self.title,fill=color,font=('Segoe UI',10,'bold' if self.selected else 'normal'),tags='label')
+        if self.focus_get() is self:
+            self.create_line(p(5),h-p(4),w-p(5),h-p(4),fill=palette['muted'],width=p(1),dash=(p(2),p(2)),tags='focus')
+
 class Settings:
     P={'bg':'#11151D','sidebar':'#171D28','card':'#1C2430','input':'#293342','border':'#344052','text':'#E7EDF7','muted':'#A4B1C4','accent':'#2785DE','hover':'#35465C'}
-    PAGES={'Audio':('♪','Sound and playback behavior'),'Controls':('⌘','Configure keyboard, controller and emulator shortcuts'),'Display':('▣','Screen layout, scaling and presentation'),'Emulation':('⚙','Speed, save states and startup updates'),'Appearance':('◈','Customize the emulator title and palette'),'Core options':('▤','Advanced settings from the installed emulation core'),'Cheats':('◇','Manage Action Replay DS codes for the loaded ROM')}
+    PAGES={'Audio':('speaker','Sound and playback behavior'),'Controls':('gamepad','Configure keyboard, controller and emulator shortcuts'),'Display':('monitor','Screen layout, scaling and presentation'),'Emulation':('gear','Speed, save states and startup updates'),'Appearance':('brush','Customize the emulator title and palette'),'Core options':('chip','Advanced settings from the installed emulation core'),'Cheats':('shark','Manage Action Replay DS codes for the loaded ROM')}
     def __init__(self,app):
         self.app=app;self.win=tk.Toplevel(app.tk);self.win.withdraw();self.win.title('Project NDS — Settings')
         self.factor=app.ui_factor;self.px=lambda n:max(1,round(n*self.factor))
@@ -124,8 +200,8 @@ class Settings:
         sidebar=ttk.Frame(self.win,style='Sidebar.TFrame',padding=self.px(16));sidebar.pack(side='left',fill='y')
         ttk.Label(sidebar,text='Project NDS',style='Brand.TLabel').pack(anchor='w',pady=(self.px(7),0))
         ttk.Label(sidebar,text='Nintendo DS emulator',style='SidebarMuted.TLabel').pack(anchor='w',pady=(0,self.px(27)))
-        for title,(glyph,description) in self.PAGES.items():
-            b=ttk.Button(sidebar,text=glyph+'   '+title,style='Nav.TButton',command=lambda t=title:self.show_page(t));b.pack(fill='x',pady=self.px(3));self.nav[title]=b
+        for title,(icon,description) in self.PAGES.items():
+            b=SidebarItem(sidebar,title,icon,lambda t=title:self.show_page(t),self.px,self.P);b.pack(fill='x',pady=self.px(2));self.nav[title]=b
         try:version=(Path(__file__).resolve().parent/'VERSION').read_text().strip()
         except OSError:version=''
         ttk.Label(sidebar,text='Project NDS  '+version,style='SidebarMuted.TLabel').pack(side='bottom',anchor='w',pady=self.px(9))
@@ -210,7 +286,7 @@ class Settings:
         self.heading.configure(text=title);self.subheading.configure(text=self.PAGES[title][1])
         self.reset_button.configure(text='Disable all' if title=='Cheats' else 'Restore defaults')
         if title=='Cheats':self.cheat_tab()
-        for name,b in self.nav.items():b.configure(style='Selected.Nav.TButton' if name==title else 'Nav.TButton')
+        for name,b in self.nav.items():b.set_selected(name==title)
     def confirm_reset(self):
         section=self.active_page
         if not section:return
