@@ -320,6 +320,35 @@ fake=SimpleNamespace(paused=False,fast=False,update_busy=False)
 assert ns_label['button_label'](fake,'Speed')=='Fast forward'
 fake.fast=True
 assert ns_label['button_label'](fake,'Speed')=='Fast forward'
+# Window state persists on resize and fullscreen changes, never replacing
+# the last windowed dimensions with the desktop's fullscreen resolution.
+window_methods=[n for n in app_class.body if isinstance(n,ast.FunctionDef) and n.name in ('remember_window_size','set_fullscreen','toggle_full')]
+from settings import read_config,save_config
+with tempfile.TemporaryDirectory() as d:
+    path=Path(d);size=[(1234,876)];writes=[]
+    def set_mode(request,flags):
+        size[0]=(3840,2160) if flags==2 else request
+        return object()
+    ns_window={'pg':SimpleNamespace(RESIZABLE=1,FULLSCREEN=2,display=SimpleNamespace(get_window_size=lambda:size[0],set_mode=set_mode)),
+        'time':time,'ROOT':path,'save_config':lambda root,cfg:(writes.append(dict(cfg)),save_config(root,cfg))}
+    exec(compile(ast.Module(body=window_methods,type_ignores=[]),'window-test','exec'),ns_window)
+    app=SimpleNamespace(theme=copy.deepcopy(DEFAULTS),full=False,window_save_due=None,settings=None)
+    for method in window_methods:setattr(app,method.name,ns_window[method.name].__get__(app))
+    app.remember_window_size()
+    assert app.window_save_due is not None and not writes
+    app.remember_window_size(flush=True)
+    assert read_config(path)['window_width']==1234 and read_config(path)['window_height']==876
+    app.toggle_full()
+    assert app.full and size[0]==(3840,2160) and read_config(path)['start_fullscreen']
+    app.remember_window_size(flush=True)
+    assert read_config(path)['window_width']==1234
+    app.set_fullscreen(False,persist=False)
+    assert size[0]==(1234,876) and read_config(path)['start_fullscreen']
+    app.set_fullscreen(True,persist=False)
+    app.toggle_full()
+    assert not app.full and size[0]==(1234,876) and not read_config(path)['start_fullscreen']
+    size[0]=(1400,950);app.remember_window_size(flush=True)
+    assert read_config(path)['window_height']==950
 # Main toolbar is centered row by row and preserves every button when wrapped.
 toolbar=next(n for n in app_class.body if isinstance(n,ast.FunctionDef) and n.name=='toolbar_rows')
 ns_toolbar={}
@@ -375,7 +404,7 @@ with tempfile.TemporaryDirectory() as d:
     exec(compile(ast.Module(body=[update],type_ignores=[]),'update-test','exec'),ns_update)
     core=SimpleNamespace(update_checkpoint=lambda t:checkpoint,state=lambda **kw:checkpoint.write_bytes(b'checkpoint'))
     app=SimpleNamespace(update_busy=False,paused=False,fast=True,full=True,running=True,restart_args=None,
-        core=core,rom=root_path/'game.nds',sound=None,sync_audio=lambda:None,draw=lambda:None,msg=messages.append)
+        core=core,rom=root_path/'game.nds',sound=None,sync_audio=lambda:None,draw=lambda:None,msg=messages.append,remember_window_size=lambda **kw:None)
     ns_update['update_now'](app)
     assert app.running and not app.paused and not checkpoint.exists() and not applied
     available[0]=('fail',{},'')
