@@ -163,7 +163,7 @@ import pygame as pg
 import numpy as np
 from core import Core,GoogleDrive,atomic
 from concurrent.futures import ThreadPoolExecutor
-from settings import Settings,read_config,save_config,core_locked,LAYOUTS,section_defaults,speed_fraction,speed_from_fraction,pad_labels,pad_pressed,validate_custom_layout,display_version,pad_stick,pad_semantic_binding,pad_stylus_pressed
+from settings import Settings,read_config,save_config,core_locked,LAYOUTS,section_defaults,speed_fraction,speed_from_fraction,pad_labels,pad_pressed,validate_custom_layout,display_version,pad_stick,pad_semantic_binding,pad_stylus_pressed,PadContacts,TOUCHPAD_BINDINGS
 ROOT=Path(__file__).resolve().parent
 IDS={'B':0,'Y':1,'Select':2,'Start':3,'Up':4,'Down':5,'Left':6,'Right':7,'A':8,'X':9,'L':10,'R':11}
 
@@ -378,6 +378,12 @@ class App:
         # Settings is a separate Tk window; SDL must still report gamepad input.
         os.environ.setdefault('SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS','1')
         pg.display.init();pg.font.init();self.read_theme()
+        # Extended Bluetooth reports can affect other DirectInput apps, so
+        # only enable them when explicitly requested in Controls.
+        if self.theme.get('pad_bluetooth_touchpad',False):
+            os.environ.setdefault('SDL_JOYSTICK_HIDAPI_PS5_RUMBLE','1')
+            os.environ.setdefault('SDL_JOYSTICK_HIDAPI_PS4_RUMBLE','1')
+            os.environ.setdefault('SDL_JOYSTICK_ENHANCED_REPORTS','1')
         # Preserve the optional Poké Ball icon from the earlier manual setup.
         try:
             icon_path=ROOT/'pokeball_128.png'
@@ -406,7 +412,7 @@ class App:
         self.update_busy=False;self.restart_args=None;self.restoring=False;self.speed_popup=False;self.speed_drag=False;self.speed_edit=None;self.speed_mouse_block=False
         self.layout_edit=False;self.layout_draft=None;self.layout_selected=0;self.layout_drag=None;self.layout_mouse_block=False;self.layout_area=None;self.preset_rects={};self.custom_geometry=[];self.layout_done_rect=None;self.layout_reset_rect=None;self.layout_cancel_rect=None
         self.io=ThreadPoolExecutor(max_workers=1,thread_name_prefix='NDS-cloud');self.disk=ThreadPoolExecutor(max_workers=1,thread_name_prefix='NDS-save');self.job=None;self.pending=[];self.ui_cache_key=None;self.text_cache={};self.scaled_cache={}
-        self.settings=None;self.joys={};self.pad_info={};self.stylus_position=(.5,.5);self.stylus_visible=False;self.stylus_down=False;self.stylus_pending=False;self.stylus_device=None;self.stylus_clock=time.monotonic();pg.joystick.init();self.update_title();self.sync_joysticks()
+        self.settings=None;self.joys={};self.pad_info={};self.pad_controllers={};self.pad_contacts=PadContacts();self.stylus_position=(.5,.5);self.stylus_visible=False;self.stylus_down=False;self.stylus_pending=False;self.stylus_device=None;self.stylus_clock=time.monotonic();pg.joystick.init();self.update_title();self.sync_joysticks()
     def px(self,n):return max(1,round(n*self.ui_factor)) if n>0 else round(n*self.ui_factor)
     def refresh_ui(self):
         W,H=self.screen.get_size();mode=self.theme.get('ui_scale','Auto')
@@ -447,7 +453,7 @@ class App:
         if group!='pad_buttons':pg.key.key_code(key)  # validate before changing config
         else:
             import re
-            if not (isinstance(key,int) and -1<=key<=255 or isinstance(key,str) and re.fullmatch(r'(?:a\d+[+-]|h\d+\.[1248])',key) or name=='Stylus tap' and key=='auto-r3'):raise ValueError('Invalid controller input.')
+            if not (isinstance(key,int) and -1<=key<=255 or isinstance(key,str) and re.fullmatch(r'(?:a\d+[+-]|h\d+\.[1248])',key) or name=='Stylus tap' and key=='auto-r3' or isinstance(key,str) and key in TOUCHPAD_BINDINGS):raise ValueError('Invalid controller input.')
         if group=='slot_keys':
             if key in ('left shift','right shift','left ctrl','right ctrl','left alt','right alt'):raise ValueError('Choose a non-modifier key for the slot.')
             if any(n!=name and pg.key.key_code(k)==pg.key.key_code(key) for n,k in self.theme[group].items()):raise ValueError('That key is already assigned to another save slot.')
@@ -538,6 +544,7 @@ class App:
         try:
             from pygame._sdl2 import controller
             if not controller.get_init():controller.init()
+            controller.set_eventstate(True)
         except Exception:controller=None
         seen=set()
         for i in range(pg.joystick.get_count()):
@@ -549,17 +556,35 @@ class App:
                     try:
                         if controller.is_controller(i):
                             c=controller.Controller(i)
-                            try:mapping=c.get_mapping()
-                            finally:c.quit()
+                            self.pad_controllers[iid]=c
+                            mapping=c.get_mapping()
                     except Exception:pass
                 self.pad_info[iid]={'name':name,'labels':pad_labels(name,mapping,j.get_numbuttons()),'mapping':mapping}
             except pg.error:pass
-        for iid in set(self.joys)-seen:self.joys.pop(iid,None);self.pad_info.pop(iid,None)
+        for iid in set(self.joys)-seen:self.remove_pad(iid)
         if self.settings:self.settings.refresh_pad_devices()
+    def remove_pad(self,device):
+        self.pad_contacts.clear(device)
+        self.joys.pop(device,None);self.pad_info.pop(device,None)
+        controller=self.pad_controllers.pop(device,None)
+        if controller is not None:
+            try:controller.quit()
+            except pg.error:pass
+    def touchpad_event(self,event):
+        # pygame-ce supplies normalized x plus per-controller/pad/finger IDs.
+        kind=next((kind for name,kind in (('CONTROLLERTOUCHPADDOWN','down'),('CONTROLLERTOUCHPADMOTION','motion'),('CONTROLLERTOUCHPADUP','up')) if event.type==getattr(pg,name,-1)),None)
+        if kind is None:return False
+        device=getattr(event,'instance_id',getattr(event,'which',None))
+        if device in self.joys:
+            self.pad_contacts.event(device,getattr(event,'touch_id',getattr(event,'touchpad',0)),getattr(event,'finger_id',getattr(event,'finger',0)),getattr(event,'x',-1.),kind,time.monotonic())
+        return True
+    def pad_binding_pressed(self,device,joy,binding):
+        if isinstance(binding,str) and binding in TOUCHPAD_BINDINGS:return binding in self.pad_contacts.active(device,time.monotonic())
+        return pad_pressed(joy,binding)
     def pad_active(self,device):
         joy=self.joys.get(device)
         if joy is None:return set()
-        try:return {value for value in self.pad_info[device]['labels'] if pad_pressed(joy,value)}
+        try:return {value for value in self.pad_info[device]['labels'] if pad_pressed(joy,value)}|self.pad_contacts.active(device,time.monotonic())
         except (pg.error,KeyError):return set()
     def controller_input(self):
         buttons=set()
@@ -568,7 +593,7 @@ class App:
             try:
                 mapping=self.pad_info.get(device,{}).get('mapping',{})
                 for name,i in self.theme['pad_buttons'].items():
-                    if name in IDS and pad_pressed(j,i):buttons.add(IDS[name])
+                    if name in IDS and self.pad_binding_pressed(device,j,i):buttons.add(IDS[name])
                 x,y=j.get_hat(0) if j.get_numhats() else (0,0)
                 ax,ay=pad_stick(j,mapping,'left');x=x or (1 if ax>.5 else -1 if ax<-.5 else 0);y=y or (-1 if ay>.5 else 1 if ay<-.5 else 0)
                 for name,semantic in (('Up','dpup'),('Down','dpdown'),('Left','dpleft'),('Right','dpright')):
@@ -599,7 +624,8 @@ class App:
             try:
                 x,y=pad_stick(joy,mapping,'right')
                 velocity=stylus_velocity(x,y,self.theme['stylus_deadzone'])
-                pressed=pad_stylus_pressed(joy,mapping,self.theme['pad_buttons'].get('Stylus tap','auto-r3'))
+                binding=self.theme['pad_buttons'].get('Stylus tap','auto-r3')
+                pressed=self.pad_binding_pressed(device,joy,binding) if isinstance(binding,str) and binding in TOUCHPAD_BINDINGS else pad_stylus_pressed(joy,mapping,binding)
             except pg.error:continue
             if pressed or velocity!=(0.,0.):
                 selected=(device,velocity,pressed);break
@@ -1322,6 +1348,7 @@ class App:
             for e in events:
                 if not self.running:break
                 if e.type==pg.QUIT:self.running=False
+                elif self.touchpad_event(e):continue
                 elif self.layout_event(e):continue
                 elif self.speed_event(e):continue
                 elif e.type in (pg.VIDEORESIZE,pg.WINDOWRESIZED,pg.WINDOWSIZECHANGED,pg.WINDOWMOVED):self.remember_window_size()
@@ -1329,11 +1356,12 @@ class App:
                 elif e.type==pg.KEYDOWN:
                     self.dispatch_hotkeys(e.key,e.mod)
                 elif e.type==pg.WINDOWFOCUSLOST:
+                    self.pad_contacts.clear()
                     if self.sound and self.theme['mute_unfocused']:self.sound.set_silent(True)
                     if self.core and self.job is None:self.core.buttons.clear();self.core.touch=(0,0,False)
                 elif e.type==pg.JOYDEVICEADDED:self.sync_joysticks()
                 elif e.type==pg.JOYDEVICEREMOVED:
-                    self.joys.pop(e.instance_id,None);self.pad_info.pop(e.instance_id,None)
+                    self.remove_pad(e.instance_id)
                     if self.stylus_device==e.instance_id:self.stylus_device=None;self.stylus_visible=False;self.stylus_down=False;self.stylus_pending=False
                     if self.settings:self.settings.refresh_pad_devices()
                 elif e.type==pg.MOUSEBUTTONDOWN and e.button in (1,3):
@@ -1395,6 +1423,7 @@ class App:
             if self.core:self.core.close()
         finally:
             if self.sound:self.sound.clear()
+            for device in list(self.joys):self.remove_pad(device)
             self.tk.destroy();pg.quit()
 if __name__=='__main__':
     try:_ensure_update_lock(ROOT)
