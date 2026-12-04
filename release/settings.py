@@ -46,6 +46,63 @@ def core_locked(key,definition):
     if any(x in k for x in ('screen_layout','screen_gap','screen_rotation','screen_swap','screenlayout')) or 'screen layout' in label or 'screen gap' in label or 'screen rotation' in label:return 'Use Display settings to keep touchscreen alignment'
     return ''
 
+class RoundedSlider(tk.Canvas):
+    """DPI-aware slider with a filled capsule track and circular thumb."""
+    def __init__(self,parent,variable,lo,hi,step,command,px,palette):
+        super().__init__(parent,bg=palette['card'],height=px(32),width=px(100),highlightthickness=0,borderwidth=0,takefocus=True,cursor='hand2')
+        self.variable=variable;self.lo=lo;self.hi=hi;self.step=step;self.command=command;self.px=px;self.palette=palette
+        self.hover=False;self.dragging=False
+        self.trace=variable.trace_add('write',self.redraw)
+        self.bind('<Configure>',self.redraw)
+        self.bind('<Enter>',lambda e:self.set_hover(True))
+        self.bind('<Leave>',lambda e:self.set_hover(False))
+        self.bind('<FocusIn>',self.redraw);self.bind('<FocusOut>',self.redraw)
+        self.bind('<Button-1>',self.press);self.bind('<B1-Motion>',self.move);self.bind('<ButtonRelease-1>',self.release)
+        for sequence,direction in (('<Left>',-1),('<Down>',-1),('<Right>',1),('<Up>',1)):
+            self.bind(sequence,lambda e,d=direction:self.nudge(d))
+        self.bind('<Home>',lambda e:self.choose(self.lo));self.bind('<End>',lambda e:self.choose(self.hi))
+        self.bind('<Destroy>',self.cleanup)
+    def cleanup(self,event):
+        if event.widget is self:
+            try:self.variable.trace_remove('write',self.trace)
+            except tk.TclError:pass
+    def bounds(self):
+        margin=self.px(13);return margin,max(margin+1,self.winfo_width()-margin)
+    def set_hover(self,value):
+        self.hover=value;self.redraw()
+    def capsule(self,left,right,y,r,color):
+        if right<=left:return
+        radius=min(r,(right-left)/2)
+        self.create_rectangle(left+radius,y-r,right-radius,y+r,fill=color,outline='')
+        self.create_oval(left,y-r,left+2*radius,y+r,fill=color,outline='')
+        self.create_oval(right-2*radius,y-r,right,y+r,fill=color,outline='')
+    def redraw(self,*args):
+        if not self.winfo_exists():return
+        self.delete('all')
+        left,right=self.bounds();y=self.winfo_height()/2;r=self.px(5)
+        fraction=max(0.,min(1.,(self.variable.get()-self.lo)/(self.hi-self.lo)))
+        x=left+(right-left)*fraction
+        self.capsule(left-r,right+r,y,r,self.palette['border'])
+        if fraction>0:self.capsule(left-r,x+r,y,r,self.palette['accent'])
+        thumb=self.px(9)
+        if self.hover or self.dragging or self.focus_get() is self:
+            halo=thumb+self.px(3)
+            self.create_oval(x-halo,y-halo,x+halo,y+halo,fill=self.palette['hover'],outline='')
+        self.create_oval(x-thumb,y-thumb,x+thumb,y+thumb,fill='#F0F5FF',outline=self.palette['accent'],width=self.px(2),tags='thumb')
+    def choose(self,value):
+        self.command(max(self.lo,min(self.hi,value)));self.redraw();return 'break'
+    def at(self,x):
+        left,right=self.bounds()
+        return self.lo+(self.hi-self.lo)*max(0.,min(1.,(x-left)/(right-left)))
+    def press(self,event):
+        self.focus_set();self.dragging=True;return self.choose(self.at(event.x))
+    def move(self,event):
+        if self.dragging:return self.choose(self.at(event.x))
+    def release(self,event):
+        self.dragging=False;return self.choose(self.at(event.x))
+    def nudge(self,direction):
+        return self.choose(self.variable.get()+direction*self.step)
+
 class Settings:
     P={'bg':'#11151D','sidebar':'#171D28','card':'#1C2430','input':'#293342','border':'#344052','text':'#E7EDF7','muted':'#A4B1C4','accent':'#2785DE','hover':'#35465C'}
     PAGES={'Audio':('♪','Sound and playback behavior'),'Controls':('⌘','Configure keyboard, controller and emulator shortcuts'),'Display':('▣','Screen layout, scaling and presentation'),'Emulation':('⚙','Speed, save states and startup updates'),'Appearance':('◈','Customize the emulator title and palette'),'Core options':('▤','Advanced settings from the installed emulation core')}
@@ -250,7 +307,7 @@ class Settings:
         def update(x):
             value=max(lo,min(hi,round(round(float(x)/step)*step,4)))
             apply(int(value) if step>=1 else value)
-        slider=ttk.Scale(box,from_=lo,to=hi,variable=v,command=update)
+        slider=RoundedSlider(box,v,lo,hi,step,update,self.px,self.P)
         slider.pack(side='left',fill='x',expand=True)
         def begin(event=None):
             nonlocal editing
