@@ -1,0 +1,16 @@
+{
+  "version": "0.2.1",
+  "files": {
+    "app.py": "188b45304bc8485342d2dfa3427571d9edad75e9769f5815336516a60bdba6fd",
+    "core.py": "a42de41e30bfc31f2696929d8b25da9a77968ff25d6998923340bb67ecdff404",
+    "settings.py": "8d0012e9f3b208a339efb16b40891d2b1629f847d02246e447fb0c59b2c9c869",
+    "setup_core.py": "5934e249c8d0f28a9568ad867533d40aadb0c9938e3184d735c15461fb472019",
+    "requirements.txt": "fde3104d2116d8e4015a08c0be4e05b7ed98f6a43812c446680d1732eaff4457",
+    "START_WINDOWS.bat": "7b221b476d9caf609c709286492463fdc2a01796982b5c5104390ad0a36e3e11",
+    "README.md": "0c4d5ae927707619d002329a13b3abbf0e2802ce2b8046018f19d8a3bde49aba",
+    "TESTING.md": "1f933c4fa9f881996622c94c7ad976fc0f4f6508a82f288f9d0c40be92ae35dc",
+    "LICENSE": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+    "UPDATE_0.2.md": "d91a9d1ccf2738e9bf695b2ea299e6a9bd5299f1af5e87989ad34f4a4f464cc1",
+    "VERSION": "71015c979ccb0fc8a0be7ca0ae83046ab045cdc2c8faa09fb2f0f7e440f9b4a6"
+  }
+}

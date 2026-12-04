@@ -1,0 +1,111 @@
+"""Live settings editor. No dependencies beyond the existing Python/Tk runtime."""
+import copy,json,os
+from pathlib import Path
+import tkinter as tk
+from tkinter import ttk, colorchooser, messagebox
+import pygame as pg
+
+DEFAULTS={
+ 'volume':.7,'muted':False,'mute_unfocused':True,'pause_unfocused':False,
+ 'speed':1.,'fast_speed':2.,'audio_fast':False,'screen_gap':8,'screen_filter':'nearest',
+ 'layout':'vertical','swap_screens':False,'integer_scale':False,'show_status':True,
+ 'window_width':900,'window_height':800,'state_slot':1,'gamepad':True,
+ 'pad_buttons':{'A':0,'B':1,'X':2,'Y':3,'L':4,'R':5,'Select':6,'Start':7},
+ 'hotkeys':{'Open':'f1','Pause':'tab','Save state':'f5','Load state':'f8','Fullscreen':'f11','Reload UI':'f12','Layout':'f6','Speed':'f7','Settings':'f2'},
+ 'keys':{'A':'x','B':'z','X':'s','Y':'a','L':'q','R':'w','Start':'return','Select':'backspace','Up':'up','Down':'down','Left':'left','Right':'right'},
+ 'core_options':{},'title':'Project NDS','subtitle':'Nintendo DS • university emulator project','background':'#11151F','panel':'#202838','accent':'#8AB4F8','text':'#E7EDF7','muted_color':'#9AAAC1'}
+LAYOUTS=('vertical','horizontal','top-large','bottom-large','top-only','bottom-only')
+def read_config(root):
+    raw=json.loads((root/'theme.json').read_text(encoding='utf-8'))
+    # v0.1 used "muted" for a text color, not audio.
+    if isinstance(raw.get('muted'),str):raw['muted_color']=raw.pop('muted')
+    cfg=copy.deepcopy(DEFAULTS)
+    for k,v in raw.items():
+        if k in ('keys','hotkeys','pad_buttons','core_options') and isinstance(v,dict):cfg[k].update(v)
+        else:cfg[k]=v
+    return cfg
+
+def save_config(root,cfg):
+    p=root/'theme.json';tmp=p.with_suffix('.json.tmp');tmp.write_text(json.dumps(cfg,indent=2,ensure_ascii=False)+'\n',encoding='utf-8');os.replace(tmp,p)
+
+def core_locked(key,definition):
+    k=key.lower();label=definition.get('label','').lower()
+    if 'render' in k and any(v.lower()=='software' for v in definition['values']):return 'Software rendering required by this frontend'
+    # The frontend owns screen arrangement and pointer mapping.
+    if any(x in k for x in ('screen_layout','screen_gap','screen_rotation','screen_swap','screenlayout')) or 'screen layout' in label or 'screen gap' in label or 'screen rotation' in label:return 'Use Display settings to keep touchscreen alignment'
+    return ''
+
+class Settings:
+    def __init__(self,app):
+        self.app=app;self.win=tk.Toplevel(app.tk);self.win.title('Project NDS — Live settings');self.win.geometry('760x650');self.win.minsize(540,440);self.win.protocol('WM_DELETE_WINDOW',self.close)
+        self.win.lift();self.win.focus_force();self.capture=None;self.note=tk.StringVar(value='Changes apply immediately and are saved automatically.')
+        self.book=ttk.Notebook(self.win);self.book.pack(fill='both',expand=True,padx=12,pady=12)
+        self.vars=[];self.tabs={}
+        for title in ('Audio','Controls','Display','Emulation','Appearance','Core options'):
+            outer=ttk.Frame(self.book);self.book.add(outer,text=title)
+            canvas=tk.Canvas(outer,highlightthickness=0);scroll=ttk.Scrollbar(outer,orient='vertical',command=canvas.yview);canvas.configure(yscrollcommand=scroll.set)
+            scroll.pack(side='right',fill='y');canvas.pack(side='left',fill='both',expand=True);inner=ttk.Frame(canvas,padding=12);wid=canvas.create_window((0,0),window=inner,anchor='nw');inner.bind('<Configure>',lambda e,c=canvas:c.configure(scrollregion=c.bbox('all')));canvas.bind('<Configure>',lambda e,c=canvas,w=wid:c.itemconfigure(w,width=e.width));inner.columnconfigure(1,weight=1);self.tabs[title]=inner
+        self.build();footer=ttk.Frame(self.win,padding=(12,0,12,12));footer.pack(fill='x');ttk.Label(footer,textvariable=self.note,wraplength=580).pack(side='left',fill='x',expand=True);ttk.Button(footer,text='Close',command=self.close).pack(side='right');self.win.bind('<KeyPress>',self.on_key)
+    def close(self):self.win.destroy();self.app.settings=None
+    def changed(self,key,value):
+        try:self.app.apply_setting(key,value);self.note.set('Applied and saved: '+key)
+        except Exception as e:self.note.set(str(e))
+    def row(self,tab,label,widget):
+        f=self.tabs[tab];n=f.grid_size()[1];ttk.Label(f,text=label,wraplength=250).grid(row=n,column=0,sticky='w',padx=(0,12),pady=5);widget.grid(row=n,column=1,sticky='ew',pady=5)
+    def check(self,tab,label,key):
+        v=tk.BooleanVar(value=self.app.theme[key]);self.vars.append(v);self.row(tab,label,ttk.Checkbutton(self.tabs[tab],variable=v,command=lambda:self.changed(key,v.get())))
+    def choice(self,tab,label,key,values):
+        v=tk.StringVar(value=str(self.app.theme[key]));self.vars.append(v);w=ttk.Combobox(self.tabs[tab],textvariable=v,values=values,state='readonly');w.bind('<<ComboboxSelected>>',lambda e:self.changed(key,v.get()));self.row(tab,label,w)
+    def scale(self,tab,label,key,lo,hi,step=1):
+        f=ttk.Frame(self.tabs[tab]);v=tk.DoubleVar(value=self.app.theme[key]);self.vars.append(v);out=ttk.Label(f,width=8,text=f'{v.get():g}');out.pack(side='right')
+        def update(x):
+            val=round(round(float(x)/step)*step,4);val=max(lo,min(hi,val));out.configure(text=f'{val:g}');self.changed(key,int(val) if step>=1 else val)
+        ttk.Scale(f,from_=lo,to=hi,variable=v,command=update).pack(side='left',fill='x',expand=True);self.row(tab,label,f)
+    def entry(self,tab,label,key):
+        f=ttk.Frame(self.tabs[tab]);v=tk.StringVar(value=self.app.theme[key]);self.vars.append(v);e=ttk.Entry(f,textvariable=v);e.pack(side='left',fill='x',expand=True);ttk.Button(f,text='Apply',command=lambda:self.changed(key,v.get())).pack(side='right');e.bind('<Return>',lambda e:self.changed(key,v.get()));self.row(tab,label,f)
+    def build(self):
+        self.scale('Audio','Volume (0–100%)','volume',0,1,.01)
+        for label,key in [('Mute all sound','muted'),('Mute when game window loses focus','mute_unfocused'),('Allow audio at non-1× speed (experimental)','audio_fast')]:self.check('Audio',label,key)
+        for group in ('keys','hotkeys'):
+            f=self.tabs['Controls'];ttk.Label(f,text='Nintendo DS buttons' if group=='keys' else 'Emulator shortcuts',font=('Segoe UI',11,'bold')).grid(row=f.grid_size()[1],columnspan=2,sticky='w',pady=(12,4))
+            for name,value in self.app.theme[group].items():
+                b=ttk.Button(f,text=value);b.configure(command=lambda g=group,n=name,w=b:self.begin_capture(g,n,w));self.row('Controls',name,b)
+        self.check('Controls','Enable gamepad (D-pad / stick)','gamepad')
+        for name,value in self.app.theme['pad_buttons'].items():
+            f=ttk.Frame(self.tabs['Controls']);v=tk.StringVar(value=str(value));self.vars.append(v);w=ttk.Combobox(f,textvariable=v,values=tuple(range(-1,32)),state='readonly');w.pack(fill='x');w.bind('<<ComboboxSelected>>',lambda e,n=name,var=v:self.app.apply_binding('pad_buttons',n,int(var.get())));self.row('Controls',name+' controller button (-1 disabled)',f)
+        self.choice('Display','Screen layout','layout',LAYOUTS);self.choice('Display','Image filter','screen_filter',('nearest','linear'));self.scale('Display','Screen gap (pixels)','screen_gap',0,80);self.check('Display','Swap top / bottom screens','swap_screens');self.check('Display','Integer scaling','integer_scale');self.check('Display','Show status footer','show_status');self.scale('Display','Window width','window_width',480,1920,20);self.scale('Display','Window height','window_height',420,1400,20)
+        self.row('Display','Fullscreen',ttk.Button(self.tabs['Display'],text='Toggle fullscreen',command=self.app.toggle_full))
+        self.scale('Emulation','Normal speed multiplier','speed',.25,4,.25);self.scale('Emulation','Fast-forward multiplier','fast_speed',1,8,.5);self.check('Emulation','Pause when game window loses focus','pause_unfocused');self.scale('Emulation','Save state slot','state_slot',1,10);self.row('Emulation','Game',ttk.Button(self.tabs['Emulation'],text='Reload ROM (save in game first)',command=self.reload_rom))
+        for key in ('title','subtitle'):self.entry('Appearance',key.capitalize(),key)
+        for key in ('background','panel','accent','text','muted_color'):
+            b=ttk.Button(self.tabs['Appearance'],text=self.app.theme[key]);b.configure(command=lambda k=key,w=b:self.pick_color(k,w));self.row('Appearance',key.replace('_',' ').title(),b)
+        self.core_tab()
+    def reload_rom(self):
+        if self.app.rom and messagebox.askyesno('Reload ROM','Reloading loses unsaved in-game progress. Continue?',parent=self.win):self.app.load(self.app.rom);self.core_tab()
+    def pick_color(self,key,widget):
+        color=colorchooser.askcolor(self.app.theme[key],parent=self.win)[1]
+        if color:self.changed(key,color);widget.configure(text=color)
+    def begin_capture(self,group,name,widget):
+        if self.capture:self.capture[2].configure(text=self.app.theme[self.capture[0]][self.capture[1]])
+        self.capture=(group,name,widget);widget.configure(text='Press a key…');self.win.focus_force();self.note.set('Press a new key (Escape cancels).')
+    def on_key(self,event):
+        if not self.capture:return
+        group,name,w=self.capture;self.capture=None
+        if event.keysym!='Escape':
+            special={'Return':'return','KP_Enter':'enter','BackSpace':'backspace','Prior':'page up','Next':'page down','Shift_L':'left shift','Shift_R':'right shift','Control_L':'left ctrl','Control_R':'right ctrl','Alt_L':'left alt','Alt_R':'right alt','space':'space','minus':'-','equal':'=','comma':',','period':'.','slash':'/','semicolon':';','apostrophe':"'",'bracketleft':'[','bracketright':']','backslash':'\\','grave':'`'}
+            key=special.get(event.keysym,event.keysym.lower());
+            try:self.app.apply_binding(group,name,key);self.note.set('Binding applied: '+name)
+            except Exception as e:self.note.set(str(e))
+        w.configure(text=self.app.theme[group][name]);return 'break'
+    def core_tab(self):
+        f=self.tabs['Core options'];[w.destroy() for w in f.winfo_children()]
+        ttk.Label(f,text='Options advertised by the installed core. Some require a ROM reload; unsupported renderer/layout options are locked.',wraplength=620).grid(row=0,columnspan=2,sticky='w',pady=8)
+        ttk.Button(f,text='Refresh options',command=self.core_tab).grid(row=1,columnspan=2,sticky='w')
+        if not self.app.core:ttk.Label(f,text='Open a ROM first.').grid(row=2,columnspan=2,sticky='w');return
+        for k,d in sorted(self.app.core.option_defs.items(),key=lambda x:(x[1].get('category',''),x[1]['label'])):
+            lock=core_locked(k,d);v=tk.StringVar(value=self.app.core.options[k].decode());self.vars.append(v);w=ttk.Combobox(f,textvariable=v,values=d['values'],state='disabled' if lock else 'readonly');w.bind('<<ComboboxSelected>>',lambda e,key=k,var=v:self.change_core(key,var));self.row('Core options',d['label'],w)
+            info=lock or d.get('info','')
+            if info:ttk.Label(f,text=info,wraplength=620,foreground='#666666').grid(row=f.grid_size()[1],columnspan=2,sticky='w',pady=(0,8))
+    def change_core(self,key,var):
+        try:self.app.apply_core_option(key,var.get());self.note.set('Core option saved. Reload ROM if the change is not immediate.')
+        except Exception as e:self.note.set(str(e))

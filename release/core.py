@@ -1,0 +1,185 @@
+"""Minimal libretro host. No Nintendo emulation code is implemented here."""
+import ctypes as C
+import os, hashlib, time
+from pathlib import Path
+
+P=C.c_void_p; U=C.c_uint; B=C.c_bool; S=C.c_size_t; I16=C.c_int16; STR=C.c_char_p
+ENV=C.CFUNCTYPE(B,U,P); VIDEO=C.CFUNCTYPE(None,P,U,U,S)
+AUDIO=C.CFUNCTYPE(None,I16,I16); BATCH=C.CFUNCTYPE(S,P,S)
+POLL=C.CFUNCTYPE(None); INPUT=C.CFUNCTYPE(I16,U,U,U,U)
+class Game(C.Structure):
+    _fields_=[('path',STR),('data',P),('size',S),('meta',STR)]
+class Info(C.Structure):
+    _fields_=[('name',STR),('version',STR),('extensions',STR),('need_fullpath',B),('block_extract',B)]
+class Geometry(C.Structure):
+    _fields_=[('width',U),('height',U),('max_width',U),('max_height',U),('aspect',C.c_float)]
+class Timing(C.Structure):
+    _fields_=[('fps',C.c_double),('sample_rate',C.c_double)]
+class AV(C.Structure):
+    _fields_=[('geometry',Geometry),('timing',Timing)]
+class Variable(C.Structure):
+    _fields_=[('key',STR),('value',STR)]
+class Value(C.Structure):
+    _fields_=[('value',STR),('label',STR)]
+class OptionV1(C.Structure):
+    _fields_=[('key',STR),('desc',STR),('info',STR),('values',Value*128),('default',STR)]
+class OptionV2(C.Structure):
+    _fields_=[('key',STR),('desc',STR),('desc_categorized',STR),('info',STR),('info_categorized',STR),('category',STR),('values',Value*128),('default',STR)]
+class OptionsV2(C.Structure):
+    _fields_=[('categories',P),('definitions',C.POINTER(OptionV2))]
+class Intl(C.Structure):
+    _fields_=[('us',P),('local',P)]
+class Message(C.Structure):
+    _fields_=[('msg',STR),('frames',U)]
+
+def atomic(path,data):
+    path=Path(path); tmp=path.with_suffix(path.suffix+'.tmp'); tmp.write_bytes(data); os.replace(tmp,path)
+
+class Core:
+    def __init__(self, path, root, overrides=None):
+        self.root=Path(root).resolve(); self.path=Path(path).resolve()
+        for d in ('system','saves','states'): (self.root/d).mkdir(parents=True,exist_ok=True)
+        self.lib=C.CDLL(str(self.path)); self.loaded=False; self.initialized=False
+        self.frame=None; self.audio=bytearray(); self.pixel=0; self.buttons=set(); self.touch=(0,0,False)
+        self.options={}; self.option_defs={}; self.overrides=overrides or {}; self.changed=False
+        self.messages=[]; self.shutdown=False; self.av=AV(); self._rom=None; self.last_save=0; self.last_saved=None; self._strings={}
+        self._callbacks=[ENV(self.env),VIDEO(self.video),AUDIO(self.sample),BATCH(self.batch),POLL(lambda:None),INPUT(self.input)]
+        signatures={'retro_api_version':(U,[]),'retro_init':(None,[]),'retro_deinit':(None,[]),'retro_get_system_info':(None,[C.POINTER(Info)]),'retro_get_system_av_info':(None,[C.POINTER(AV)]),'retro_load_game':(B,[C.POINTER(Game)]),'retro_unload_game':(None,[]),'retro_run':(None,[]),'retro_reset':(None,[]),'retro_set_controller_port_device':(None,[U,U]),'retro_get_memory_size':(S,[U]),'retro_get_memory_data':(P,[U]),'retro_serialize_size':(S,[]),'retro_serialize':(B,[P,S]),'retro_unserialize':(B,[P,S])}
+        for name,(rest,args) in signatures.items():
+            fn=getattr(self.lib,name); fn.restype=rest; fn.argtypes=args
+        if self.lib.retro_api_version()!=1: raise RuntimeError('Unsupported libretro API version')
+        for name,cb in zip(('environment','video_refresh','audio_sample','audio_sample_batch','input_poll','input_state'),self._callbacks):
+            fn=getattr(self.lib,'retro_set_'+name); fn.argtypes=[type(cb)]; fn.restype=None; fn(cb)
+        self.lib.retro_init(); self.initialized=True
+        self.info=Info(); self.lib.retro_get_system_info(C.byref(self.info))
+    def store_option(self,key,desc,values,default,info=None,category=None):
+        if not key or not values:return
+        k=key.decode(); vals=[v.decode() for v in values]; d=default.decode() if default else vals[0]
+        v=str(self.overrides.get(k,d))
+        # Software rendering only; choose the advertised software value if available.
+        if 'render' in k.lower() and any(x.lower()=='software' for x in vals): v=next(x for x in vals if x.lower()=='software')
+        self.option_defs[k]={'label':(desc or key).decode(errors='replace'),'values':vals,'default':d,'info':(info or b'').decode(errors='replace'),'category':(category or b'').decode(errors='replace')}
+        self.options[k]=(v if v in vals else d).encode()
+    def set_option(self,key,value):
+        if key not in self.option_defs or value not in self.option_defs[key]['values']:raise ValueError('Unsupported core option')
+        if 'render' in key.lower() and any(x.lower()=='software' for x in self.option_defs[key]['values']) and value.lower()!='software':raise ValueError('This frontend requires software rendering')
+        self.options[key]=value.encode();self.overrides[key]=value;self.changed=True
+    def defs(self,ptr,cls):
+        a=C.cast(ptr,C.POINTER(cls))
+        if not a:return
+        for i in range(4096):
+            o=a[i]
+            if not o.key:break
+            vals=[]
+            for v in o.values:
+                if not v.value:break
+                vals.append(v.value)
+            self.store_option(o.key,o.desc,vals,o.default,o.info,getattr(o,'category',None))
+    def env(self,cmd,p):
+        try:return self._env(cmd,p)
+        except Exception as e:
+            self.messages.append(f'Environment {cmd}: {e}'); return False
+    def _env(self,cmd,p):
+        def write(t,v): C.cast(p,C.POINTER(t))[0]=v
+        if cmd in (9,19,30,31):
+            value={9:self.root/'system',19:self.path,30:self.root/'system',31:self.root/'saves'}[cmd]
+            self._strings[cmd]=os.fsencode(value); write(STR,self._strings[cmd]);return True
+        if cmd==10:
+            fmt=C.cast(p,C.POINTER(C.c_int))[0]
+            if fmt not in (0,1,2):return False
+            self.pixel=fmt;return True
+        if cmd==15:
+            v=C.cast(p,C.POINTER(Variable)).contents
+            v.value=self.options.get(v.key.decode() if v.key else '');return v.value is not None
+        if cmd==16:
+            a=C.cast(p,C.POINTER(Variable))
+            for i in range(4096):
+                v=a[i]
+                if not v.key:break
+                desc,sep,vals=(v.value or b'').partition(b'; ')
+                if sep:self.store_option(v.key,desc,vals.split(b'|'),None)
+            return True
+        if cmd==17:write(B,self.changed);self.changed=False;return True
+        if cmd==52:write(U,2);return True
+        if cmd==53:self.defs(p,OptionV1);return True
+        if cmd==54:self.defs(C.cast(p,C.POINTER(Intl)).contents.us,OptionV1);return True
+        if cmd in (67,68):
+            q=p if cmd==67 else C.cast(p,C.POINTER(Intl)).contents.us
+            if q:self.defs(C.cast(q,C.POINTER(OptionsV2)).contents.definitions,OptionV2)
+            return True
+        if cmd==6:
+            m=C.cast(p,C.POINTER(Message)).contents;self.messages.append((m.msg or b'').decode(errors='replace'));return True
+        if cmd==7:self.shutdown=True;return True
+        if cmd==3:write(B,True);return True
+        if cmd==39:write(U,0);return True # English
+        if cmd==32:self.av=C.cast(p,C.POINTER(AV)).contents; self.av=AV.from_buffer_copy(self.av);return True
+        if cmd==37:self.av.geometry=Geometry.from_buffer_copy(C.cast(p,C.POINTER(Geometry)).contents);return True
+        if cmd==(47|0x10000):write(C.c_int,3);return True # audio/video enabled
+        if cmd==(51|0x10000):return True # joypad bitmask
+        if cmd in (61,61|0x10000):write(U,1);return True # max users
+        if cmd in (8,11,18,34,35,55,63):return True # optional descriptors/notifications
+        if cmd==70: # set variable
+            v=C.cast(p,C.POINTER(Variable)).contents
+            if v.key and v.value and v.key.decode() in self.options:
+                self.options[v.key.decode()]=v.value;self.changed=True;return True
+        return False
+    def video(self,data,w,h,pitch):
+        if not data or data==C.c_void_p(-1).value:return
+        if 0<w<=4096 and 0<h<=4096 and pitch*h<=128*1024*1024:
+            self.frame=(C.string_at(data,pitch*h),w,h,pitch,self.pixel)
+    def sample(self,l,r):self.audio.extend(bytes((C.c_int16*2)(l,r)))
+    def batch(self,p,n):
+        if p and n<100000:self.audio.extend(C.string_at(p,n*4))
+        return n
+    def input(self,port,device,index,id):
+        if port!=0:return 0
+        dev=device&255
+        if dev==1:
+            if id==256:return C.c_int16(sum(1<<x for x in self.buttons if 0<=x<16)).value
+            return int(id in self.buttons)
+        if dev==6:
+            x,y,pressed=self.touch
+            return {0:x,1:y,2:int(pressed),3:1 if pressed else 0}.get(id,0) if index==0 else 0
+        return 0
+    def load(self,rom):
+        rom=Path(rom).resolve(); data=rom.read_bytes()
+        if len(data)<512:raise ValueError('ROM too small to be a Nintendo DS cartridge')
+        self.key=rom.stem+'-'+hashlib.sha256(data).hexdigest()[:12]
+        self.savepath=self.root/'saves'/(self.key+'.srm');self.statepath=self.root/'states'/(self.key+'.state')
+        self._rom=C.create_string_buffer(data) if not self.info.need_fullpath else None
+        self._rompath=os.fsencode(rom)
+        g=Game(self._rompath,C.cast(self._rom,P) if self._rom is not None else None,len(data) if self._rom is not None else 0,None)
+        if not self.lib.retro_load_game(C.byref(g)):raise RuntimeError('Core rejected ROM. Check core version, ROM validity and system files. '+ ' '.join(self.messages[-4:]))
+        self.loaded=True;self.lib.retro_set_controller_port_device(0,1);self.lib.retro_get_system_av_info(C.byref(self.av));self.import_save()
+    def import_save(self):
+        if self.savepath.exists():
+            data=self.savepath.read_bytes();n=self.lib.retro_get_memory_size(0);p=self.lib.retro_get_memory_data(0)
+            if p and n==len(data):C.memmove(p,data,n);self.last_saved=data
+            else:self.messages.append('Save size differs; original save preserved.');self.save_conflict=True
+    def save(self):
+        if not self.loaded or getattr(self,'save_conflict',False):return
+        n=self.lib.retro_get_memory_size(0);p=self.lib.retro_get_memory_data(0)
+        if p and 0<n<=64*1024*1024:
+            data=C.string_at(p,n)
+            if data!=self.last_saved:atomic(self.savepath,data);self.last_saved=data
+    def step(self):
+        self.audio.clear();self.lib.retro_run()
+        if time.monotonic()-self.last_save>5:self.save();self.last_save=time.monotonic()
+    def state(self,load=False,slot=1):
+        path=self.statepath if slot==1 else self.statepath.with_name(self.statepath.stem+f'.slot{slot}.state')
+        if load:
+            data=path.read_bytes();buf=C.create_string_buffer(data)
+            if not self.lib.retro_unserialize(buf,len(data)):raise RuntimeError('State rejected (may be incompatible with this core version)')
+        else:
+            n=self.lib.retro_serialize_size()
+            if not 0<n<=256*1024*1024:raise RuntimeError('Save states unavailable')
+            buf=C.create_string_buffer(n)
+            if not self.lib.retro_serialize(buf,n):raise RuntimeError('State serialization failed')
+            atomic(path,buf.raw)
+    def close(self):
+        try:
+            if self.loaded:
+                try:self.save()
+                finally:self.lib.retro_unload_game();self.loaded=False
+        finally:
+            if self.initialized:self.lib.retro_deinit();self.initialized=False
