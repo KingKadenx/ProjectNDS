@@ -379,6 +379,38 @@ with tempfile.TemporaryDirectory() as d:
     path=Path(d);cfg=copy.deepcopy(DEFAULTS);cfg['layout']='custom';cfg['custom_layout']=[[.25,.5,.5,.375,90],[.75,.5,.4,.3,315]]
     save_config(path,cfg);loaded=read_config(path)
     assert loaded['layout']=='custom' and loaded['custom_layout']==cfg['custom_layout']
+# Rendering keeps exact integer multiples pixel-perfect, filters fractional
+# dimensions, and uses interpolation only for non-right-angle rotation.
+render_helpers=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name in ('scale_game_surface','render_game_surface')]
+render_calls=[]
+class FakeSurface:
+    def __init__(self,size):self.size=size
+    def get_size(self):return self.size
+    def convert_alpha(self):return self
+def resize(kind,source,size):
+    render_calls.append((kind,source.get_size(),size));return FakeSurface(size)
+def rotate(kind,source,angle,*args):
+    render_calls.append((kind,angle));return source
+ns_render={'pg':SimpleNamespace(transform=SimpleNamespace(
+    scale=lambda s,z:resize('nearest',s,z),smoothscale=lambda s,z:resize('linear',s,z),
+    rotate=lambda s,a:rotate('rotate',s,a),rotozoom=lambda s,a,z:rotate('rotozoom',s,a,z)))}
+exec(compile(ast.Module(body=render_helpers,type_ignores=[]),'render-test','exec'),ns_render)
+render=ns_render['render_game_surface'];source=FakeSurface((256,192))
+render(source,(768,576),'sharp')
+assert render_calls==[('nearest',(256,192),(768,576))]
+render_calls.clear();render(source,(900,675),'sharp')
+assert render_calls==[('nearest',(256,192),(768,576)),('linear',(768,576),(900,675))]
+render_calls.clear();render(source,(128,96),'sharp')
+assert render_calls==[('linear',(256,192),(128,96))]
+render_calls.clear();render(source,(900,675),'nearest',90)
+assert render_calls==[('nearest',(256,192),(900,675)),('rotate',90)]
+render_calls.clear();render(source,(900,675),'linear',27)
+assert render_calls==[('linear',(256,192),(900,675)),('rotozoom',27)]
+with tempfile.TemporaryDirectory() as d:
+    path=Path(d);(path/'theme.json').write_text('{"screen_filter":"nearest"}')
+    cfg=read_config(path);assert cfg['screen_filter']=='sharp' and cfg['screen_filter_migrated']
+    cfg['screen_filter']='nearest';save_config(path,cfg);assert read_config(path)['screen_filter']=='nearest'
+    (path/'theme.json').write_text('{"screen_filter":"linear"}');assert read_config(path)['screen_filter']=='linear'
 # Main toolbar is centered row by row and preserves every button when wrapped.
 toolbar=next(n for n in app_class.body if isinstance(n,ast.FunctionDef) and n.name=='toolbar_rows')
 ns_toolbar={}
