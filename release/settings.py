@@ -460,7 +460,7 @@ class Settings:
         f=self.section('Display','Window size')
         self.scale(f,'Window width','window_width',480,3840,20);self.scale(f,'Window height','window_height',420,2160,20);self.row(f,'Fullscreen',ttk.Button(f,text='Toggle fullscreen',command=self.app.toggle_full))
         f=self.section('Emulation','Speed and behavior')
-        self.scale(f,'Normal speed multiplier','speed',.25,4,.25);self.scale(f,'Fast-forward speed (1–10×)','fast_speed',1,10,.5);self.check(f,'Pause when game loses focus','pause_unfocused')
+        self.scale(f,'Normal speed multiplier','speed',.25,4,.25);self.scale(f,'Fast-forward speed (1–10×)','fast_speed',1,10,.1);self.check(f,'Pause when game loses focus','pause_unfocused')
         f=self.section('Emulation','Save states and game')
         self.scale(f,'Save state slot','state_slot',1,10);self.row(f,'Game',ttk.Button(f,text='Reload ROM (save in game first)',command=self.reload_rom))
         f=self.section('Emulation','Resume on startup','Reopen the last successfully loaded game and restore its newest existing save state across all ten slots. No new state is created automatically.')
