@@ -7,7 +7,7 @@ import pygame as pg
 from core import normalize_cheat,GoogleDrive,GOOGLE_BUNDLED_CLIENT
 
 DEFAULTS={
- 'volume':.7,'muted':False,'mute_unfocused':True,'pause_unfocused':False,
+ 'last_settings_page':'Audio','volume':.7,'muted':False,'mute_unfocused':True,'pause_unfocused':False,
  'speed':1.,'fast_speed':2.,'audio_fast':True,'audio_fast_migrated':False,'screen_gap':8,'screen_filter':'sharp','screen_filter_migrated':False,
  'layout':'vertical','swap_screens':False,'integer_scale':False,'show_status':True,'ui_scale':'Auto','hidpi_initialized':False,'auto_update':True,'reopen_last_rom':True,'resume_last_state':True,'last_rom':'','cloud_enabled':False,'cloud_folder':'',
  'window_width':900,'window_height':800,'window_position':None,'start_fullscreen':False,'custom_layout':None,'state_slot':1,'gamepad':True,
@@ -42,6 +42,7 @@ def read_config(root):
         if cfg.get('screen_filter')=='nearest':cfg['screen_filter']='sharp'
         cfg['screen_filter_migrated']=True
     if cfg.get('screen_filter') not in ('sharp','nearest','linear'):cfg['screen_filter']='sharp'
+    if cfg.get('last_settings_page') not in ('Audio','Controls','Display','Emulation','Appearance','Core options','Cheats'):cfg['last_settings_page']='Audio'
     cfg['start_fullscreen']=cfg.get('start_fullscreen') is True
     pos=cfg.get('window_position')
     cfg['window_position']=list(pos) if isinstance(pos,(list,tuple)) and len(pos)==2 and all(type(x) is int and abs(x)<100000 for x in pos) else None
@@ -307,9 +308,9 @@ class Settings:
             inner.bind('<Configure>',lambda e,c=canvas:self.update_scroll_region(c))
             canvas.bind('<Configure>',lambda e,c=canvas,w=wid:self.resize_scroll_content(c,w,e.width))
             inner.columnconfigure(0,weight=1);self.tabs[title]=inner;self.canvases[title]=canvas
-        # Build only the small first page. Expensive controls/core options are
-        # constructed when selected, not while opening the settings window.
-        self.install_wheel_bindings(self.win);self.show_page('Audio')
+        # Build only the remembered page; other pages remain lazy.
+        initial=app.theme.get('last_settings_page','Audio')
+        self.install_wheel_bindings(self.win);self.show_page(initial if initial in self.PAGES else 'Audio')
         self.win.deiconify();self.win.update_idletasks();self.dark_titlebar();self.win.lift();self.win.focus_force()
     def dark_titlebar(self,window=None):
         window=window or self.win
@@ -378,6 +379,9 @@ class Settings:
         if title not in self.built_pages:
             self.built_pages.add(title);self.build_page(title);self.install_wheel_bindings(self.tabs[title])
         for name,b in self.nav.items():b.set_selected(name==title)
+        if self.app.theme.get('last_settings_page')!=title:
+            try:self.app.apply_setting('last_settings_page',title)
+            except OSError as e:self.note.set('Could not save selected page: '+str(e))
     def confirm_reset(self):
         section=self.active_page
         if not section:return
