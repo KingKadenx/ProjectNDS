@@ -4,7 +4,7 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, colorchooser, messagebox, filedialog
 import pygame as pg
-from core import normalize_cheat,GoogleDrive
+from core import normalize_cheat,GoogleDrive,GOOGLE_BUNDLED_CLIENT
 
 DEFAULTS={
  'volume':.7,'muted':False,'mute_unfocused':True,'pause_unfocused':False,
@@ -474,9 +474,10 @@ class Settings:
         self.google_signin=ttk.Button(actions,text='Sign in with Google',style='Accent.TButton',command=self.sign_in_google);self.google_signin.pack(side='left',padx=(0,self.px(8)))
         ttk.Button(actions,text='Disconnect',command=self.disconnect_google).pack(side='left',padx=(0,self.px(8)))
         ttk.Button(actions,text='Sync now',command=self.sync_cloud_now).pack(side='left')
-        config=ttk.Frame(f,style='Card.TFrame');config.grid(row=f.grid_size()[1],column=0,columnspan=2,sticky='ew',pady=self.px(8))
-        ttk.Button(config,text='Import OAuth client JSON',command=self.configure_google).pack(side='left')
-        ttk.Button(config,text='Google Cloud setup',command=self.open_google_setup).pack(side='left',padx=self.px(8))
+        if GOOGLE_BUNDLED_CLIENT is None:
+            config=ttk.Frame(f,style='Card.TFrame');config.grid(row=f.grid_size()[1],column=0,columnspan=2,sticky='ew',pady=self.px(8))
+            ttk.Button(config,text='Import OAuth client JSON',command=self.configure_google).pack(side='left')
+            ttk.Button(config,text='Google Cloud setup',command=self.open_google_setup).pack(side='left',padx=self.px(8))
         self.refresh_google_status()
         f=self.section('Appearance','Application identity')
         for key in ('title','subtitle'):self.entry(f,key.capitalize(),key)
