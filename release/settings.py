@@ -46,13 +46,40 @@ class Settings:
         self.win.geometry(f'{w}x{h}');self.win.minsize(min(w,self.px(540)),min(h,self.px(440)));self.win.protocol('WM_DELETE_WINDOW',self.close)
         self.win.lift();self.win.focus_force();self.capture=None;self.note=tk.StringVar(value='Changes apply immediately and are saved automatically.')
         self.book=ttk.Notebook(self.win);self.book.pack(fill='both',expand=True,padx=self.px(12),pady=self.px(12))
-        self.vars=[];self.tabs={};self.binding_widgets={};self.conflict_colors={}
+        self.vars=[];self.tabs={};self.canvases={};self.binding_widgets={};self.conflict_colors={};self.wheel_remainder=0
+        self.wheel_tag='ProjectNDSSettingsWheel'+str(id(self))
+        for sequence in ('<MouseWheel>','<Button-4>','<Button-5>'):
+            self.win.bind_class(self.wheel_tag,sequence,self.scroll_content)
         for title in ('Audio','Controls','Display','Emulation','Appearance','Core options'):
             outer=ttk.Frame(self.book);self.book.add(outer,text=title)
             canvas=tk.Canvas(outer,highlightthickness=0);scroll=ttk.Scrollbar(outer,orient='vertical',command=canvas.yview);canvas.configure(yscrollcommand=scroll.set)
-            scroll.pack(side='right',fill='y');canvas.pack(side='left',fill='both',expand=True);inner=ttk.Frame(canvas,padding=self.px(12));wid=canvas.create_window((0,0),window=inner,anchor='nw');inner.bind('<Configure>',lambda e,c=canvas:c.configure(scrollregion=c.bbox('all')));canvas.bind('<Configure>',lambda e,c=canvas,w=wid:c.itemconfigure(w,width=e.width));inner.columnconfigure(1,weight=1);self.tabs[title]=inner
-        self.build();footer=ttk.Frame(self.win,padding=(self.px(12),0,self.px(12),self.px(12)));footer.pack(fill='x');ttk.Label(footer,textvariable=self.note,wraplength=self.px(580)).pack(side='left',fill='x',expand=True);ttk.Button(footer,text='Close',command=self.close).pack(side='right');self.win.bind('<KeyPress>',self.on_key)
-    def close(self):self.win.destroy();self.app.settings=None
+            scroll.pack(side='right',fill='y');canvas.pack(side='left',fill='both',expand=True);inner=ttk.Frame(canvas,padding=self.px(12));wid=canvas.create_window((0,0),window=inner,anchor='nw');inner.bind('<Configure>',lambda e,c=canvas:c.configure(scrollregion=c.bbox('all')));canvas.bind('<Configure>',lambda e,c=canvas,w=wid:c.itemconfigure(w,width=e.width));inner.columnconfigure(1,weight=1);self.tabs[title]=inner;self.canvases[title]=canvas
+        self.build();footer=ttk.Frame(self.win,padding=(self.px(12),0,self.px(12),self.px(12)));footer.pack(fill='x');ttk.Label(footer,textvariable=self.note,wraplength=self.px(580)).pack(side='left',fill='x',expand=True);ttk.Button(footer,text='Close',command=self.close).pack(side='right');self.win.bind('<KeyPress>',self.on_key);self.install_wheel_bindings(self.win)
+    def install_wheel_bindings(self,widget):
+        # Run before widget class bindings so scrolling over a combobox does not change it.
+        tags=widget.bindtags()
+        if self.wheel_tag not in tags:widget.bindtags((self.wheel_tag,)+tags)
+        for child in widget.winfo_children():self.install_wheel_bindings(child)
+    def scroll_content(self,event):
+        widget=event.widget;canvas=None
+        while widget is not None:
+            if widget in self.canvases.values():canvas=widget;break
+            widget=getattr(widget,'master',None)
+        if canvas is None:return
+        number=getattr(event,'num',None)
+        if number in (4,5):units=-3 if number==4 else 3
+        else:
+            delta=getattr(event,'delta',0)
+            if not delta:return 'break'
+            if self.win.tk.call('tk','windowingsystem')=='aqua':units=-int(delta)
+            else:
+                self.wheel_remainder+=delta
+                ticks=int(self.wheel_remainder/120);self.wheel_remainder-=ticks*120;units=-3*ticks
+        if units:canvas.yview_scroll(units,'units')
+        return 'break'
+    def close(self):
+        for sequence in ('<MouseWheel>','<Button-4>','<Button-5>'):self.win.unbind_class(self.wheel_tag,sequence)
+        self.win.destroy();self.app.settings=None
     def changed(self,key,value):
         try:self.app.apply_setting(key,value);self.note.set('Applied and saved: '+key)
         except Exception as e:self.note.set(str(e))
@@ -101,7 +128,7 @@ class Settings:
             key=self.app.theme[group][name];code=pg.key.key_code(key)
             groups.setdefault(code,[]).append((outline,button,key))
         duplicates={code for code,items in groups.items() if len(items)>1}
-        palette=('#E34B54','#259E58','#3179D8','#A05BD4','#DB861F','#009AAB','#CF429B','#94752B','#6176AD','#849B27','#C65F3B')
+        palette=('#E34B54','#259E58','#3179D8','#A05BD4','#DB861F','#009AAB','#CF429B','#94752B','#6176AD','#849B27','#C65F3B','#6279C9','#598C86','#985E82')
         preferred={pg.key.key_code('x'):palette[0],pg.key.key_code('z'):palette[1]}
         # Keep each active group's color when other overlaps change.
         self.conflict_colors={code:c for code,c in self.conflict_colors.items() if code in duplicates and code not in preferred and c not in preferred.values()}
@@ -132,11 +159,13 @@ class Settings:
         f=self.tabs['Core options'];[w.destroy() for w in f.winfo_children()]
         ttk.Label(f,text='Options advertised by the installed core. Some require a ROM reload; unsupported renderer/layout options are locked.',wraplength=self.px(620)).grid(row=0,columnspan=2,sticky='w',pady=8)
         ttk.Button(f,text='Refresh options',command=self.core_tab).grid(row=1,columnspan=2,sticky='w')
-        if not self.app.core:ttk.Label(f,text='Open a ROM first.').grid(row=2,columnspan=2,sticky='w');return
+        if not self.app.core:
+            ttk.Label(f,text='Open a ROM first.').grid(row=2,columnspan=2,sticky='w');self.install_wheel_bindings(f);return
         for k,d in sorted(self.app.core.option_defs.items(),key=lambda x:(x[1].get('category',''),x[1]['label'])):
             lock=core_locked(k,d);v=tk.StringVar(value=self.app.core.options[k].decode());self.vars.append(v);w=ttk.Combobox(f,textvariable=v,values=d['values'],state='disabled' if lock else 'readonly');w.bind('<<ComboboxSelected>>',lambda e,key=k,var=v:self.change_core(key,var));self.row('Core options',d['label'],w)
             info=lock or d.get('info','')
             if info:ttk.Label(f,text=info,wraplength=self.px(620),foreground='#666666').grid(row=f.grid_size()[1],columnspan=2,sticky='w',pady=(0,8))
+        self.install_wheel_bindings(f)
     def change_core(self,key,var):
         try:self.app.apply_core_option(key,var.get());self.note.set('Core option saved. Reload ROM if the change is not immediate.')
         except Exception as e:self.note.set(str(e))
