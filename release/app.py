@@ -365,15 +365,28 @@ class App:
             (ROOT/'core_options_available.json').write_text(json.dumps(c.option_defs,indent=2),encoding='utf-8')
             self.sync_audio()
             if self.settings:self.settings.core_tab();self.settings.cheat_tab()
+            cloud_result=self.sync_cloud_states(quiet=True)
             self.theme['last_rom']=str(path)
             try:save_config(ROOT,self.theme)
             except OSError as e:self.msg('Could not remember ROM: '+str(e));return True
-            self.msg('Loaded '+self.rom.name+(' | audio unavailable' if not self.sound.enabled else ''))
+            self.msg('Loaded '+self.rom.name+(' | audio unavailable' if not self.sound.enabled else '')+(' | '+cloud_result if cloud_result else ''))
             return True
         except Exception as e:
             self.msg('Load failed: '+str(e));traceback.print_exc()
             if self.settings:self.settings.core_tab();self.settings.cheat_tab()
             return False
+    def sync_cloud_states(self,quiet=False,import_remote=True,slot=None):
+        if not self.theme.get('cloud_enabled',False) or not self.core:return ''
+        try:
+            if slot is not None:self.core.queue_cloud_state(slot)
+            folder=self.theme.get('cloud_folder','')
+            if not folder:raise OSError('Select your Google Drive folder first')
+            copied,imported=self.core.sync_cloud(folder,import_remote=import_remote)
+            result=f'Cloud folder: {copied} copied, {imported} restored'
+        except Exception as exc:
+            result='Cloud sync pending: '+str(exc)+' (local saves safe)'
+        if not quiet:self.msg(result)
+        return result
     def resume_on_startup(self):
         if not self.theme.get('reopen_last_rom',True):return
         previous=self.theme.get('last_rom','')
@@ -470,9 +483,13 @@ class App:
                 self.sync_audio()
             elif name=='Fullscreen':self.toggle_full()
             elif name=='Reload UI':self.read_theme();self.layout=self.theme['layout'];self.update_title();self.sync_audio();self.sound.set_volume(self.theme['volume']) if self.sound else None;self.msg('Theme and keyboard mapping reloaded')
-            elif name=='Save state' and self.core:self.core.state(slot=self.theme['state_slot']);self.msg('State saved: slot '+str(self.theme['state_slot']))
+            elif name=='Save state' and self.core:
+                slot=self.theme['state_slot'];self.core.state(slot=slot)
+                cloud=self.sync_cloud_states(quiet=True,import_remote=False,slot=slot)
+                self.msg('State saved: slot '+str(slot)+(' | '+cloud if cloud else ''))
             elif name=='Load state' and self.core:
-                self.core.state(True,slot=self.theme['state_slot']);self.msg('State loaded: slot '+str(self.theme['state_slot']));self.sound.clear() if self.sound else None
+                cloud=self.sync_cloud_states(quiet=True)
+                self.core.state(True,slot=self.theme['state_slot']);self.msg('State loaded: slot '+str(self.theme['state_slot'])+(' | '+cloud if cloud else ''));self.sound.clear() if self.sound else None
             elif name=='Reset' and self.core:self.core.reset();self.msg('Console reset')
             elif name=='Speed' and self.core:
                 self.fast=not self.fast;self.sound.clear() if self.sound else None;self.next_frame=time.monotonic()
