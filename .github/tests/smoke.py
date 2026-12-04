@@ -42,7 +42,7 @@ try:
         assert len(win.binding_widgets)==len(theme['keys'])+len(theme['hotkeys'])+len(theme['slot_keys'])
         assert theme['slot_save_modifier']=='Shift' and theme['slot_load_modifier']=='Ctrl'
         assert win.slot_column.master is win.pad_column.master
-        assert win.pad_widgets['A'][2].cget('state')=='disabled'
+        assert win.pad_widgets['A'][2].instate(['disabled'])
         app.pad_info={7:{'name':'DualSense Wireless Controller','labels':pad_labels('DualSense Wireless Controller',{'a':'b1','b':'b2','x':'b0','rightshoulder':'b5','lefttrigger':'a4'},8)}}
         win.refresh_pad_devices()
         assert win.pad_widgets['A'][0].get()=='Square'
