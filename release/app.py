@@ -304,6 +304,7 @@ class App:
         # Restore the whole page together so settings are saved once and runtime
         # side effects (especially window resizing) are not repeated per field.
         if section=='Core options':
+            if self.job is not None:raise RuntimeError('Wait for the current operation to finish.')
             preserved={}
             if self.core:
                 for key,d in self.core.option_defs.items():
@@ -336,6 +337,7 @@ class App:
             elif section=='Appearance':self.update_title()
         save_config(ROOT,self.theme)
     def apply_core_option(self,key,value):
+        if self.job is not None:raise RuntimeError('Wait for the current operation to finish.')
         if core_locked(key,self.core.option_defs[key]):raise ValueError('Option controlled by the frontend')
         self.core.set_option(key,value);self.theme['core_options'][key]=value;save_config(ROOT,self.theme)
     def sync_audio(self):
@@ -368,9 +370,9 @@ class App:
         p=filedialog.askopenfilename(parent=self.tk,title='Open Nintendo DS ROM',filetypes=[('Nintendo DS ROM','*.nds'),('All files','*.*')])
         if p:self.load(p)
         elif self.core:self.paused=False
-    def submit_job(self,work,done,label):
+    def submit_job(self,work,done,label,executor=None):
         if self.job is not None:return False
-        self.job=(self.io.submit(work),done)
+        self.job=((executor or self.io).submit(work),done)
         self.msg(label);return True
     def poll_jobs(self):
         if self.job is not None and self.job[0].done():
@@ -455,20 +457,45 @@ class App:
                 return self.cloud_work(core,True,False,False)
             self.pending.append((self.io.submit(upload),'Cloud sync pending'))
         self.msg('Saving state: slot '+str(slot)+'…')
-    def load_state_async(self):
-        if self.job is not None:return
-        core=self.core;slot=int(self.theme['state_slot']);was_paused=self.paused;self.paused=True
-        enabled=self.theme.get('cloud_enabled',False);barrier=self.disk.submit(lambda:None)
-        def work():
-            barrier.result();return self.cloud_work(core,enabled)
-        def done(cloud):
-            try:
-                core.resume_state(slot=slot)
+    def begin_state_restore(self,work,done,label,executor=None):
+        # The core is exclusively owned by the restore worker while paused.
+        # SDL/Tk remain on the UI thread, and no retro_run can overlap a restore.
+        if self.job is not None:return False
+        was_paused=self.paused;self.paused=True
+        if self.sound:self.sound.clear()
+        def guarded():
+            try:return True,work()
+            except Exception as e:return False,str(e)
+        def finish(result):
+            self.paused=was_paused;self.next_frame=time.monotonic()
+            ok,value=result
+            if ok:
                 self.frame=None;self.last_frame_obj=None;self.scaled_cache.clear()
                 if self.sound:self.sound.clear()
-                self.msg('State loaded: slot '+str(slot)+(' | '+cloud if cloud else ''))
-            finally:self.paused=was_paused;self.next_frame=time.monotonic()
-        self.submit_job(work,done,'Loading state: slot '+str(slot)+'…')
+            done(ok,value)
+        return self.submit_job(guarded,finish,label,executor)
+    def load_state_async(self):
+        if self.job is not None:return
+        core=self.core;slot=int(self.theme['state_slot'])
+        enabled=self.theme.get('cloud_enabled',False)
+        # A local state takes priority. Do not wait behind Drive uploads just
+        # to load a file already on disk. The disk queue also preserves F5/F8
+        # ordering when Save and Load are bound to the same physical key.
+        def local():
+            if not core.state_file(slot).is_file():return 'missing'
+            core.resume_state(slot=slot);return 'loaded'
+        def finish(ok,value):
+            if not ok:self.msg('Load state failed: '+value);return
+            if value=='loaded':self.msg('State loaded: slot '+str(slot));return
+            if not enabled:self.msg('No save state in slot '+str(slot));return
+            def remote():
+                cloud=self.cloud_work(core,True)
+                if not core.state_file(slot).is_file():raise RuntimeError('No save state in slot '+str(slot)+' | '+cloud)
+                core.resume_state(slot=slot);return cloud
+            def remote_done(success,result):
+                self.msg(('State loaded: slot '+str(slot)+' | ' if success else 'Load state failed: ')+result)
+            self.begin_state_restore(remote,remote_done,'Retrieving cloud state: slot '+str(slot)+'…',self.io)
+        self.begin_state_restore(local,finish,'Loading state: slot '+str(slot)+'…',self.disk)
     def resume_on_startup(self):
         if not self.theme.get('reopen_last_rom',True):return
         previous=self.theme.get('last_rom','')
@@ -479,18 +506,19 @@ class App:
                 self.msg('Last ROM missing. Open a ROM to continue.');return
             def after():
                 if not self.theme.get('resume_last_state',True):return
-                try:
-                    slot=self.core.resume_latest_state()
-                except Exception as e:
-                    self.core.reset();self.core.import_save();self.core.last_save=time.monotonic()
-                    self.msg('Could not resume save state; started ROM normally: '+str(e));return
-                if slot is not None:
-                    self.theme['state_slot']=slot
-                    try:save_config(ROOT,self.theme)
-                    except OSError:pass
-                    if self.sound:self.sound.clear()
-                    self.next_frame=time.monotonic()
-                    self.msg('Resumed '+self.rom.name+' | save state slot '+str(slot))
+                core=self.core
+                def restore():
+                    try:return core.resume_latest_state()
+                    except Exception:
+                        core.reset();core.import_save();core.last_save=time.monotonic();raise
+                def finish(ok,slot):
+                    if not ok:self.msg('Could not resume save state; started ROM normally: '+slot);return
+                    if slot is not None:
+                        self.theme['state_slot']=slot
+                        try:save_config(ROOT,self.theme)
+                        except OSError:pass
+                        self.msg('Resumed '+self.rom.name+' | save state slot '+str(slot))
+                self.begin_state_restore(restore,finish,'Restoring last save state…',self.disk)
             self.load(path,after=after)
         except Exception as e:self.msg('Startup resume unavailable: '+str(e))
     def update_now(self):
@@ -536,17 +564,21 @@ class App:
             self.msg('Invalid update session. Open a ROM to continue.');return
         path,token,paused,fast,full=args
         def after():
-            try:
-                self.core.resume_state(checkpoint=token)
-                try:self.core.update_checkpoint(token).unlink(missing_ok=True)
-                except OSError:pass
+            core=self.core
+            def restore():
+                try:
+                    core.resume_state(checkpoint=token)
+                    try:core.update_checkpoint(token).unlink(missing_ok=True)
+                    except OSError:pass
+                except Exception:
+                    core.reset();core.import_save();core.last_save=time.monotonic();raise
+            def finish(ok,result):
+                if not ok:self.msg('Update installed; session restore failed. Checkpoint retained: '+result);return
                 self.paused=paused=='1';self.fast=fast=='1'
                 if full=='1' and not self.full:self.toggle_full()
                 self.next_frame=time.monotonic();self.sync_audio()
                 self.msg('Update complete | resumed '+self.rom.name)
-            except Exception as e:
-                self.core.reset();self.core.import_save();self.core.last_save=time.monotonic()
-                self.msg('Update installed; session restore failed. Checkpoint retained: '+str(e))
+            self.begin_state_restore(restore,finish,'Restoring update session…',self.disk)
         self.load(path,after=after)
     def toggle_full(self):
         self.full=not self.full
@@ -717,7 +749,7 @@ class App:
                     self.dispatch_hotkeys(e.key)
                 elif e.type==pg.WINDOWFOCUSLOST:
                     if self.sound and self.theme['mute_unfocused']:self.sound.set_silent(True)
-                    if self.core:self.core.buttons.clear();self.core.touch=(0,0,False)
+                    if self.core and self.job is None:self.core.buttons.clear();self.core.touch=(0,0,False)
                 elif e.type==pg.JOYDEVICEADDED:self.sync_joysticks()
                 elif e.type==pg.JOYDEVICEREMOVED:self.joys.pop(e.instance_id,None)
                 elif e.type==pg.MOUSEBUTTONDOWN and e.button==1:
