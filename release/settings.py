@@ -46,7 +46,7 @@ class Settings:
         self.win.geometry(f'{w}x{h}');self.win.minsize(min(w,self.px(540)),min(h,self.px(440)));self.win.protocol('WM_DELETE_WINDOW',self.close)
         self.win.lift();self.win.focus_force();self.capture=None;self.note=tk.StringVar(value='Changes apply immediately and are saved automatically.')
         self.book=ttk.Notebook(self.win);self.book.pack(fill='both',expand=True,padx=self.px(12),pady=self.px(12))
-        self.vars=[];self.tabs={}
+        self.vars=[];self.tabs={};self.binding_widgets={};self.conflict_colors={}
         for title in ('Audio','Controls','Display','Emulation','Appearance','Core options'):
             outer=ttk.Frame(self.book);self.book.add(outer,text=title)
             canvas=tk.Canvas(outer,highlightthickness=0);scroll=ttk.Scrollbar(outer,orient='vertical',command=canvas.yview);canvas.configure(yscrollcommand=scroll.set)
@@ -72,10 +72,13 @@ class Settings:
     def build(self):
         self.scale('Audio','Volume (0–100%)','volume',0,1,.01)
         for label,key in [('Mute all sound','muted'),('Mute when game window loses focus','mute_unfocused'),('Allow audio at non-1× speed (experimental)','audio_fast')]:self.check('Audio',label,key)
+        f=self.tabs['Controls'];ttk.Label(f,text='Shared keys are allowed. Matching colored outlines identify each overlap across both sections. All assigned actions run; Save state runs before Load state.',wraplength=self.px(620)).grid(row=f.grid_size()[1],columnspan=2,sticky='w',pady=self.px(6))
         for group in ('keys','hotkeys'):
             f=self.tabs['Controls'];ttk.Label(f,text='Nintendo DS buttons' if group=='keys' else 'Emulator shortcuts',font=('Segoe UI',11,'bold')).grid(row=f.grid_size()[1],columnspan=2,sticky='w',pady=(12,4))
             for name,value in self.app.theme[group].items():
-                b=ttk.Button(f,text=value);b.configure(command=lambda g=group,n=name,w=b:self.begin_capture(g,n,w));self.row('Controls',name,b)
+                outline=tk.Frame(f,borderwidth=0,highlightthickness=0)
+                b=ttk.Button(outline,text=value);b.pack(fill='both',expand=True,padx=self.px(3),pady=self.px(3));b.configure(command=lambda g=group,n=name,w=b:self.begin_capture(g,n,w));self.binding_widgets[(group,name)]=(outline,b);self.row('Controls',name,outline)
+        self.refresh_binding_conflicts()
         self.check('Controls','Enable gamepad (D-pad / stick)','gamepad')
         for name,value in self.app.theme['pad_buttons'].items():
             f=ttk.Frame(self.tabs['Controls']);v=tk.StringVar(value=str(value));self.vars.append(v);w=ttk.Combobox(f,textvariable=v,values=tuple(range(-1,32)),state='readonly');w.pack(fill='x');w.bind('<<ComboboxSelected>>',lambda e,n=name,var=v:self.app.apply_binding('pad_buttons',n,int(var.get())));self.row('Controls',name+' controller button (-1 disabled)',f)
@@ -91,8 +94,30 @@ class Settings:
     def pick_color(self,key,widget):
         color=colorchooser.askcolor(self.app.theme[key],parent=self.win)[1]
         if color:self.changed(key,color);widget.configure(text=color)
+    def refresh_binding_conflicts(self):
+        # SDL key codes identify aliases of the same physical key as well.
+        groups={}
+        for (group,name),(outline,button) in self.binding_widgets.items():
+            key=self.app.theme[group][name];code=pg.key.key_code(key)
+            groups.setdefault(code,[]).append((outline,button,key))
+        duplicates={code for code,items in groups.items() if len(items)>1}
+        palette=('#E34B54','#259E58','#3179D8','#A05BD4','#DB861F','#009AAB','#CF429B','#94752B','#6176AD','#849B27','#C65F3B')
+        preferred={pg.key.key_code('x'):palette[0],pg.key.key_code('z'):palette[1]}
+        # Keep each active group's color when other overlaps change.
+        self.conflict_colors={code:c for code,c in self.conflict_colors.items() if code in duplicates and code not in preferred and c not in preferred.values()}
+        self.conflict_colors.update({code:c for code,c in preferred.items() if code in duplicates})
+        used=set(self.conflict_colors.values())
+        for code in sorted(duplicates):
+            if code not in self.conflict_colors:
+                color=next(c for c in palette if c not in used and c not in preferred.values()) if any(c not in used and c not in preferred.values() for c in palette) else next(c for c in palette if c not in used)
+                self.conflict_colors[code]=color;used.add(color)
+        neutral=ttk.Style(self.win).lookup('TFrame','background') or self.win.cget('background')
+        for code,items in groups.items():
+            for outline,button,key in items:
+                outline.configure(background=self.conflict_colors.get(code,neutral))
+                if not self.capture or button is not self.capture[2]:button.configure(text=key+('  (shared)' if code in duplicates else ''))
     def begin_capture(self,group,name,widget):
-        if self.capture:self.capture[2].configure(text=self.app.theme[self.capture[0]][self.capture[1]])
+        self.capture=None;self.refresh_binding_conflicts()
         self.capture=(group,name,widget);widget.configure(text='Press a key…');self.win.focus_force();self.note.set('Press a new key (Escape cancels).')
     def on_key(self,event):
         if not self.capture:return
@@ -102,7 +127,7 @@ class Settings:
             key=special.get(event.keysym,event.keysym.lower());
             try:self.app.apply_binding(group,name,key);self.note.set('Binding applied: '+name)
             except Exception as e:self.note.set(str(e))
-        w.configure(text=self.app.theme[group][name]);return 'break'
+        self.refresh_binding_conflicts();return 'break'
     def core_tab(self):
         f=self.tabs['Core options'];[w.destroy() for w in f.winfo_children()]
         ttk.Label(f,text='Options advertised by the installed core. Some require a ROM reload; unsupported renderer/layout options are locked.',wraplength=self.px(620)).grid(row=0,columnspan=2,sticky='w',pady=8)
