@@ -508,8 +508,11 @@ class Settings:
     def open_google_setup(self):
         import webbrowser
         webbrowser.open('https://console.cloud.google.com/auth/clients')
+    def cloud_busy(self):
+        return getattr(self.app,'job',None) is not None or any(not f.done() for f,_ in getattr(self.app,'pending',()))
     def configure_google(self):
         if self.google_cancel is not None:return
+        if self.cloud_busy():self.note.set('Finish the current save or sync before changing Google credentials.');return
         path=filedialog.askopenfilename(parent=self.win,title='Import Desktop OAuth credentials',filetypes=[('Google OAuth JSON','*.json')])
         if not path:return
         try:
@@ -518,6 +521,7 @@ class Settings:
     def sign_in_google(self):
         import threading,queue
         if self.google_cancel is not None:return
+        if self.cloud_busy():self.note.set('Finish the current save or sync before signing in.');return
         try:
             drive=GoogleDrive();drive.credentials()
             if drive.connected():self.note.set('Already connected. Disconnect first to switch Google accounts.');return
@@ -546,6 +550,7 @@ class Settings:
         self.win.after(150,poll)
     def disconnect_google(self):
         if self.google_cancel is not None:self.google_cancel.set();return
+        if self.cloud_busy():self.note.set('Finish the current save or sync before disconnecting.');return
         try:
             GoogleDrive().disconnect();self.changed('cloud_enabled',False)
             for refresh in self.value_refresh.get('cloud_enabled',()):refresh()
