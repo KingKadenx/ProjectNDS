@@ -1,6 +1,6 @@
 """Minimal libretro host. No Nintendo emulation code is implemented here."""
 import ctypes as C
-import os, hashlib, time, json, re
+import os, hashlib, time, json, re, gzip, tempfile, shutil
 from pathlib import Path
 
 P=C.c_void_p; U=C.c_uint; B=C.c_bool; S=C.c_size_t; I16=C.c_int16; STR=C.c_char_p
@@ -51,6 +51,32 @@ def validate_cheats(entries):
         if not name or len(name)>120:raise ValueError('Enter a cheat name (1–120 characters).')
         result.append({'name':name,'code':normalize_cheat(item['code']),'enabled':item.get('enabled') is True})
     return result
+
+MAX_STATE=256*1024*1024
+CLOUD_NAME=re.compile(r'([0-9]{1,20})-slot(10|[1-9])-([0-9a-f]{64})\.state\.gz')
+def cloud_atomic(path,data):
+    path=Path(path);tmp=None
+    try:
+        with tempfile.NamedTemporaryFile(dir=path.parent,prefix='.nds-',suffix='.tmp',delete=False) as f:
+            tmp=Path(f.name);f.write(data)
+        os.replace(tmp,path)
+    finally:
+        if tmp is not None:
+            try:tmp.unlink(missing_ok=True)
+            except OSError:pass
+
+def cloud_snapshot(path,slot):
+    data=path.read_bytes()
+    if not 0<len(data)<=MAX_STATE:raise ValueError('Invalid state size')
+    stamp=path.stat().st_mtime_ns
+    digest=hashlib.sha256(data).hexdigest()
+    return f'{stamp}-slot{slot}-{digest}.state.gz',gzip.compress(data,compresslevel=3,mtime=0)
+
+def read_cloud_snapshot(path,digest):
+    if not 0<path.stat().st_size<=MAX_STATE+1024*1024:raise ValueError('Invalid compressed state size')
+    with gzip.open(path,'rb') as f:data=f.read(MAX_STATE+1)
+    if not 0<len(data)<=MAX_STATE or hashlib.sha256(data).hexdigest()!=digest:raise ValueError('Cloud state checksum mismatch')
+    return data
 
 class Core:
     def __init__(self, path, root, overrides=None):
@@ -166,7 +192,7 @@ class Core:
     def load(self,rom):
         rom=Path(rom).resolve(); data=rom.read_bytes()
         if len(data)<512:raise ValueError('ROM too small to be a Nintendo DS cartridge')
-        digest=hashlib.sha256(data).hexdigest();self.key=rom.stem+'-'+digest[:12]
+        digest=hashlib.sha256(data).hexdigest();self.rom_digest=digest;self.key=rom.stem+'-'+digest[:12]
         self.cheatpath=self.root/'cheats'/(digest+'.json')
         self.savepath=self.root/'saves'/(self.key+'.srm');self.statepath=self.root/'states'/(self.key+'.state')
         self._rom=C.create_string_buffer(data) if not self.info.need_fullpath else None
@@ -215,6 +241,71 @@ class Core:
         if not self.cheats_ready and not self.shutdown:
             self.cheats_ready=True;self.sync_cheats()
         if time.monotonic()-self.last_save>5:self.save();self.last_save=time.monotonic()
+    def cloud_paths(self,folder):
+        # Use the full cartridge and core binary hashes, independent of ROM filename.
+        # Never transfer a state into a different ROM or unverified core build.
+        if not getattr(self,'cloud_core_digest',None):
+            self.cloud_core_digest=hashlib.sha256(self.path.read_bytes()).hexdigest()
+        scope=Path(self.rom_digest)/self.cloud_core_digest
+        root=Path(folder).expanduser()
+        if not root.is_absolute() or not root.is_dir():raise OSError('Cloud folder unavailable')
+        target=root/scope
+        target.mkdir(parents=True,exist_ok=True)
+        queue=self.root/'cloud_pending'/scope
+        queue.mkdir(parents=True,exist_ok=True)
+        return target,queue
+    def queue_cloud_state(self,slot):
+        if not getattr(self,'cloud_core_digest',None):self.cloud_core_digest=hashlib.sha256(self.path.read_bytes()).hexdigest()
+        queue=self.root/'cloud_pending'/self.rom_digest/self.cloud_core_digest
+        queue.mkdir(parents=True,exist_ok=True)
+        name,data=cloud_snapshot(self.state_file(slot),slot)
+        target=queue/name
+        if not target.exists():cloud_atomic(target,data)
+    def sync_cloud(self,folder,export_existing=True):
+        target,queue=self.cloud_paths(folder)
+        imported=0;copied=0
+        # Copy every queued revision first; an offline save is never replaced
+        # by a remote save before its own immutable snapshot is preserved.
+        for pending in queue.iterdir():
+            if not CLOUD_NAME.fullmatch(pending.name) or not pending.is_file():continue
+            dest=target/pending.name
+            if not dest.exists():cloud_atomic(dest,pending.read_bytes());copied+=1
+            # Check the destination before dropping the local queued copy.
+            match=CLOUD_NAME.fullmatch(pending.name)
+            read_cloud_snapshot(dest,match.group(3))
+            pending.unlink()
+        latest={}
+        for file in target.iterdir():
+            match=CLOUD_NAME.fullmatch(file.name)
+            if not match or not file.is_file():continue
+            stamp,slot,digest=int(match.group(1)),int(match.group(2)),match.group(3)
+            latest.setdefault(slot,[]).append((stamp,digest,file))
+        for slot in range(1,11):
+            local=self.state_file(slot)
+            local_stamp=local.stat().st_mtime_ns if local.is_file() else -1
+            # Publish an existing local state before replacing it with a newer
+            # remote revision. This preserves both sides of a conflict.
+            if export_existing and local.is_file() and local.stat().st_size>0:
+                local_hash=hashlib.sha256(local.read_bytes()).hexdigest()
+                if not any(stamp==local_stamp and digest==local_hash for stamp,digest,_ in latest.get(slot,[])):
+                    name,data=cloud_snapshot(local,slot)
+                    dest=target/name
+                    if not dest.exists():cloud_atomic(dest,data);copied+=1
+            for stamp,digest,file in sorted(latest.get(slot,[]),reverse=True):
+                if stamp<=local_stamp:break
+                try:data=read_cloud_snapshot(file,digest)
+                except (OSError,ValueError,EOFError):continue
+                # Back up the previous local version as well as retaining all
+                # cloud revisions. Import is atomic; never truncate a local state.
+                if local.is_file():
+                    backup=self.root/'cloud_state_backups'/self.rom_digest
+                    backup.mkdir(parents=True,exist_ok=True)
+                    name=local.name+'.'+str(local_stamp)+'.'+hashlib.sha256(local.read_bytes()).hexdigest()[:16]+'.bak'
+                    dest=backup/name
+                    if not dest.exists():cloud_atomic(dest,local.read_bytes())
+                cloud_atomic(local,data);os.utime(local,ns=(stamp,stamp));imported+=1
+                break
+        return copied,imported
     def state_file(self,slot=1):
         if type(slot) is not int or not 1<=slot<=10:raise ValueError('Invalid save state slot')
         return self.statepath if slot==1 else self.statepath.with_name(self.statepath.stem+f'.slot{slot}.state')
