@@ -422,7 +422,56 @@ class App:
     def blit_scaled(self,s,r):
         if r.w<=0 or r.h<=0:return
         fn=pg.transform.smoothscale if self.theme.get('screen_filter')=='linear' else pg.transform.scale;self.screen.blit(fn(s,r.size),r)
+    def focus_on_launch(self):
+        # One activation attempt after both SDL and the hidden Tk root exist.
+        # Never keep the game topmost or steal focus again during gameplay.
+        if sys.platform!='win32':return
+        try:
+            import ctypes as C
+            from ctypes import wintypes as W
+            hwnd=pg.display.get_wm_info().get('window')
+            if not hwnd:return
+            user=C.windll.user32;kernel=C.windll.kernel32
+            signatures={
+                'GetForegroundWindow':(W.HWND,[]),
+                'IsIconic':(W.BOOL,[W.HWND]),
+                'ShowWindow':(W.BOOL,[W.HWND,C.c_int]),
+                'SetForegroundWindow':(W.BOOL,[W.HWND]),
+                'BringWindowToTop':(W.BOOL,[W.HWND]),
+                'GetWindowThreadProcessId':(W.DWORD,[W.HWND,C.POINTER(W.DWORD)]),
+                'AttachThreadInput':(W.BOOL,[W.DWORD,W.DWORD,W.BOOL]),
+                'SetFocus':(W.HWND,[W.HWND]),
+            }
+            for name,(rest,args) in signatures.items():
+                fn=getattr(user,name);fn.restype=rest;fn.argtypes=args
+            kernel.GetCurrentThreadId.restype=W.DWORD;kernel.GetCurrentThreadId.argtypes=[]
+            if user.IsIconic(hwnd):user.ShowWindow(hwnd,9)  # SW_RESTORE
+            else:user.ShowWindow(hwnd,5)  # SW_SHOW
+            if user.GetForegroundWindow()==hwnd:
+                user.SetFocus(hwnd);return
+            if user.SetForegroundWindow(hwnd):
+                user.SetFocus(hwnd);return
+            # Windows sometimes gives the launcher's foreground permission to
+            # another thread. Temporarily share its input queue if permitted.
+            foreground=user.GetForegroundWindow()
+            current=kernel.GetCurrentThreadId()
+            other=user.GetWindowThreadProcessId(foreground,None) if foreground else 0
+            attached=False
+            try:
+                if other and other!=current:attached=bool(user.AttachThreadInput(current,other,True))
+                user.BringWindowToTop(hwnd)
+                user.SetForegroundWindow(hwnd)
+                if user.GetForegroundWindow()==hwnd:user.SetFocus(hwnd)
+            finally:
+                if attached:user.AttachThreadInput(current,other,False)
+        except Exception:
+            # Foreground restrictions or unavailable native APIs must never
+            # prevent the emulator from starting.
+            pass
     def run(self):
+        self.tk.update_idletasks()
+        self.draw()
+        self.focus_on_launch()
         while self.running:
             self.tk.update()
             for e in pg.event.get():
