@@ -118,7 +118,51 @@ with tempfile.TemporaryDirectory() as d:
     assert calls==['reset']
     c.cheatpath=Path(d)/'rom2.json';c.load_cheats()
     assert c.cheats==[]
+# Resume must select the newest state of this ROM, regardless of selected slot.
+import os
+with tempfile.TemporaryDirectory() as d:
+    c=Core.__new__(Core);c.statepath=Path(d)/'game-hash.state'
+    assert c.latest_state_slot() is None
+    for slot,t in ((1,100),(4,300),(10,200)):
+        f=c.state_file(slot);f.write_bytes(b'state');os.utime(f,(t,t))
+    other=Path(d)/'another-game.slot2.state';other.write_bytes(b'other')
+    c.state_file(2).touch()
+    assert c.latest_state_slot()==4
+    calls=[]
+    c.lib=SimpleNamespace(retro_run=lambda:calls.append('frame'))
+    c.cheats_ready=False;c.shutdown=False;c.audio=bytearray();c.frame=None
+    c.state=lambda load,slot:calls.append((load,slot))
+    assert c.resume_latest_state()==4
+    assert calls==['frame',(True,4)]
+    assert c.cheats_ready
+    c.state_file(4).unlink()
+    assert c.latest_state_slot()==10
 source=(release/'app.py').read_text(encoding='utf-8')
+# Test startup orchestration without SDL or a real cartridge.
+import ast,time
+tree=ast.parse(source)
+app_class=next(n for n in tree.body if isinstance(n,ast.ClassDef) and n.name=='App')
+resume=next(n for n in app_class.body if isinstance(n,ast.FunctionDef) and n.name=='resume_on_startup')
+with tempfile.TemporaryDirectory() as d:
+    root_path=Path(d);rom=root_path/'game.nds';rom.write_bytes(b'rom')
+    calls=[]
+    ns_resume={'Path':Path,'time':time,'ROOT':root_path,'save_config':lambda *a:None}
+    exec(compile(ast.Module(body=[resume],type_ignores=[]),'resume-test','exec'),ns_resume)
+    app=SimpleNamespace(theme={'last_rom':str(rom),'state_slot':1},rom=rom,sound=None,
+        load=lambda p:calls.append(p) or True,msg=lambda m:None,
+        core=SimpleNamespace(resume_latest_state=lambda:calls.append('state') or 4))
+    ns_resume['resume_on_startup'](app)
+    assert calls==[rom,'state'] and app.theme['state_slot']==4
+    calls.clear();app.theme['resume_last_state']=False
+    ns_resume['resume_on_startup'](app)
+    assert calls==[rom]
+    calls.clear();app.theme['reopen_last_rom']=False
+    ns_resume['resume_on_startup'](app)
+    assert calls==[]
+    app.theme['reopen_last_rom']=True;rom.unlink()
+    ns_resume['resume_on_startup'](app)
+    assert calls==[]
+
 startup=source.split("if __name__=='__main__' and os.environ.get('PROJECTNDS_STARTUP_CHECKED')",1)[0]
 ns={}
 exec(compile(startup,'startup-test','exec'),ns)
