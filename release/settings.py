@@ -36,26 +36,91 @@ def core_locked(key,definition):
     return ''
 
 class Settings:
+    P={'bg':'#11151D','sidebar':'#171D28','card':'#1C2430','input':'#293342','border':'#344052','text':'#E7EDF7','muted':'#A4B1C4','accent':'#2785DE','hover':'#35465C'}
+    PAGES={'Audio':('♪','Sound and playback behavior'),'Controls':('⌘','Configure keyboard, controller and emulator shortcuts'),'Display':('▣','Screen layout, scaling and presentation'),'Emulation':('⚙','Speed, save states and startup updates'),'Appearance':('◈','Customize the emulator title and palette'),'Core options':('▤','Advanced settings from the installed emulation core')}
     def __init__(self,app):
-        self.app=app;self.win=tk.Toplevel(app.tk);self.win.title('Project NDS — Live settings')
+        self.app=app;self.win=tk.Toplevel(app.tk);self.win.withdraw();self.win.title('Project NDS — Settings')
         self.factor=app.ui_factor;self.px=lambda n:max(1,round(n*self.factor))
         self.win.tk.call('tk','scaling',self.factor*96/72)
-        # Fit the settings window inside the current desktop even with large text.
+        self.style=ttk.Style(self.win);self.configure_style()
+        self.win.configure(bg=self.P['bg'])
         dw,dh=self.win.winfo_screenwidth(),self.win.winfo_screenheight()
-        w,h=min(self.px(760),max(300,dw-100)),min(self.px(650),max(300,dh-120))
-        self.win.geometry(f'{w}x{h}');self.win.minsize(min(w,self.px(540)),min(h,self.px(440)));self.win.protocol('WM_DELETE_WINDOW',self.close)
-        self.win.lift();self.win.focus_force();self.capture=None;self.note=tk.StringVar(value='Changes apply immediately and are saved automatically.')
-        self.book=ttk.Notebook(self.win);self.book.pack(fill='both',expand=True,padx=self.px(12),pady=self.px(12))
-        self.vars=[];self.tabs={};self.canvases={};self.binding_widgets={};self.conflict_colors={};self.wheel_remainder=0
+        w,h=min(self.px(1120),max(360,dw-80)),min(self.px(710),max(360,dh-100))
+        self.win.geometry(f'{w}x{h}+{max(0,(dw-w)//2)}+{max(0,(dh-h)//2)}');self.win.minsize(min(w,self.px(720)),min(h,self.px(440)));self.win.protocol('WM_DELETE_WINDOW',self.close)
+        self.capture=None;self.note=tk.StringVar(value='Changes are saved automatically.')
+        self.vars=[];self.tabs={};self.canvases={};self.pages={};self.nav={};self.binding_widgets={};self.conflict_colors={};self.wheel_remainder=0;self.active_page=None
         self.wheel_tag='ProjectNDSSettingsWheel'+str(id(self))
-        for sequence in ('<MouseWheel>','<Button-4>','<Button-5>'):
-            self.win.bind_class(self.wheel_tag,sequence,self.scroll_content)
+        for sequence in ('<MouseWheel>','<Button-4>','<Button-5>'):self.win.bind_class(self.wheel_tag,sequence,self.scroll_content)
         self.win.bind_class(self.wheel_tag,'<KeyPress>',self.on_key)
-        for title in ('Audio','Controls','Display','Emulation','Appearance','Core options'):
-            outer=ttk.Frame(self.book);self.book.add(outer,text=title)
-            canvas=tk.Canvas(outer,highlightthickness=0);scroll=ttk.Scrollbar(outer,orient='vertical',command=canvas.yview);canvas.configure(yscrollcommand=scroll.set)
-            scroll.pack(side='right',fill='y');canvas.pack(side='left',fill='both',expand=True);inner=ttk.Frame(canvas,padding=self.px(12));wid=canvas.create_window((0,0),window=inner,anchor='nw');inner.bind('<Configure>',lambda e,c=canvas:c.configure(scrollregion=c.bbox('all')));canvas.bind('<Configure>',lambda e,c=canvas,w=wid:c.itemconfigure(w,width=e.width));inner.columnconfigure(1,weight=1);self.tabs[title]=inner;self.canvases[title]=canvas
-        self.build();footer=ttk.Frame(self.win,padding=(self.px(12),0,self.px(12),self.px(12)));footer.pack(fill='x');ttk.Label(footer,textvariable=self.note,wraplength=self.px(580)).pack(side='left',fill='x',expand=True);ttk.Button(footer,text='Close',command=self.close).pack(side='right');self.install_wheel_bindings(self.win)
+        sidebar=ttk.Frame(self.win,style='Sidebar.TFrame',padding=self.px(16));sidebar.pack(side='left',fill='y')
+        ttk.Label(sidebar,text='Project NDS',style='Brand.TLabel').pack(anchor='w',pady=(self.px(7),0))
+        ttk.Label(sidebar,text='Nintendo DS emulator',style='SidebarMuted.TLabel').pack(anchor='w',pady=(0,self.px(27)))
+        for title,(glyph,description) in self.PAGES.items():
+            b=ttk.Button(sidebar,text=glyph+'   '+title,style='Nav.TButton',command=lambda t=title:self.show_page(t));b.pack(fill='x',pady=self.px(3));self.nav[title]=b
+        try:version=(Path(__file__).resolve().parent/'VERSION').read_text().strip()
+        except OSError:version=''
+        ttk.Label(sidebar,text='Project NDS  '+version,style='SidebarMuted.TLabel').pack(side='bottom',anchor='w',pady=self.px(9))
+        main=ttk.Frame(self.win,padding=self.px(20));main.pack(side='left',fill='both',expand=True)
+        self.heading=ttk.Label(main,style='Heading.TLabel');self.heading.pack(anchor='w')
+        self.subheading=ttk.Label(main,style='Muted.TLabel');self.subheading.pack(anchor='w',pady=(self.px(3),self.px(17)))
+        footer=ttk.Frame(main);footer.pack(side='bottom',fill='x',pady=(self.px(12),0))
+        ttk.Label(footer,textvariable=self.note,style='Muted.TLabel',wraplength=self.px(480)).pack(side='left',fill='x',expand=True)
+        ttk.Button(footer,text='Close',style='Accent.TButton',command=self.close).pack(side='right')
+        self.page_host=ttk.Frame(main);self.page_host.pack(fill='both',expand=True)
+        for title in self.PAGES:
+            outer=ttk.Frame(self.page_host);self.pages[title]=outer
+            canvas=tk.Canvas(outer,bg=self.P['bg'],highlightthickness=0,yscrollincrement=self.px(18))
+            scroll=ttk.Scrollbar(outer,orient='vertical',command=canvas.yview);canvas.configure(yscrollcommand=scroll.set)
+            scroll.pack(side='right',fill='y');canvas.pack(side='left',fill='both',expand=True)
+            inner=ttk.Frame(canvas,padding=(0,0,self.px(10),0));wid=canvas.create_window((0,0),window=inner,anchor='nw')
+            inner.bind('<Configure>',lambda e,c=canvas:c.configure(scrollregion=c.bbox('all')))
+            canvas.bind('<Configure>',lambda e,c=canvas,w=wid:c.itemconfigure(w,width=e.width))
+            inner.columnconfigure(0,weight=1);self.tabs[title]=inner;self.canvases[title]=canvas
+        self.build();self.show_page('Controls');self.install_wheel_bindings(self.win)
+        self.win.deiconify();self.win.update_idletasks();self.dark_titlebar();self.win.lift();self.win.focus_force()
+    def dark_titlebar(self):
+        if os.name=='nt':
+            try:
+                import ctypes
+                hwnd=int(self.win.wm_frame(),0);value=ctypes.c_int(1)
+                for attr in (20,19):
+                    if ctypes.windll.dwmapi.DwmSetWindowAttribute(ctypes.c_void_p(hwnd),attr,ctypes.byref(value),ctypes.sizeof(value))==0:break
+            except Exception:pass
+    def configure_style(self):
+        p=self.P;st=self.style;st.theme_use('clam')
+        font=('Segoe UI',10)
+        st.configure('.',background=p['bg'],foreground=p['text'],font=font,bordercolor=p['border'],lightcolor=p['border'],darkcolor=p['border'],troughcolor=p['sidebar'],fieldbackground=p['input'],selectbackground=p['accent'],selectforeground=p['text'],focuscolor=p['accent'])
+        st.configure('TFrame',background=p['bg']);st.configure('Card.TFrame',background=p['card']);st.configure('Sidebar.TFrame',background=p['sidebar'])
+        for name,bg,fg,f in [('TLabel',p['bg'],p['text'],font),('Muted.TLabel',p['bg'],p['muted'],font),('Heading.TLabel',p['bg'],p['text'],('Segoe UI',22,'bold')),('Brand.TLabel',p['sidebar'],p['text'],('Segoe UI',16,'bold')),('SidebarMuted.TLabel',p['sidebar'],p['muted'],('Segoe UI',9)),('Card.TLabel',p['card'],p['text'],font),('CardMuted.TLabel',p['card'],p['muted'],('Segoe UI',9)),('CardTitle.TLabel',p['card'],p['text'],('Segoe UI',12,'bold'))]:
+            st.configure(name,background=bg,foreground=fg,font=f)
+        for name,bg in [('TButton',p['input']),('Nav.TButton',p['sidebar']),('Selected.Nav.TButton',p['accent']),('Accent.TButton',p['accent']),('Key.TButton',p['input'])]:
+            st.configure(name,background=bg,foreground=p['text'],bordercolor=p['border'],lightcolor=bg,darkcolor=bg,relief='flat',padding=(self.px(12),self.px(7)),anchor='w' if 'Nav' in name else 'center')
+            st.map(name,background=[('pressed',p['accent']),('active',p['hover'])],foreground=[('disabled',p['muted'])])
+        st.configure('TCombobox',fieldbackground=p['input'],background=p['input'],foreground=p['text'],arrowcolor=p['muted'],padding=self.px(5))
+        st.map('TCombobox',fieldbackground=[('readonly',p['input']),('disabled',p['sidebar'])],foreground=[('readonly',p['text']),('disabled',p['muted'])],selectbackground=[('readonly',p['input'])],selectforeground=[('readonly',p['text'])])
+        self.win.option_add('*TCombobox*Listbox.background',p['input']);self.win.option_add('*TCombobox*Listbox.foreground',p['text']);self.win.option_add('*TCombobox*Listbox.selectBackground',p['accent']);self.win.option_add('*TCombobox*Listbox.selectForeground',p['text'])
+        st.configure('TEntry',fieldbackground=p['input'],foreground=p['text'],insertcolor=p['text'],padding=self.px(6))
+        st.configure('Horizontal.TScale',background=p['accent'],troughcolor=p['input'],sliderlength=self.px(18),bordercolor=p['card'])
+        st.configure('Vertical.TScrollbar',background=p['input'],troughcolor=p['bg'],arrowcolor=p['muted'],bordercolor=p['bg'],width=self.px(12))
+        st.map('Vertical.TScrollbar',background=[('active',p['hover'])])
+        st.configure('TCheckbutton',background=p['card'],foreground=p['text'],indicatorcolor=p['input'],padding=self.px(4))
+        st.map('TCheckbutton',background=[('active',p['card'])],indicatorcolor=[('selected',p['accent']),('!selected',p['input'])])
+    def show_page(self,title):
+        if self.capture:self.capture=None;self.refresh_binding_conflicts()
+        if self.active_page:self.pages[self.active_page].pack_forget()
+        self.active_page=title;self.pages[title].pack(fill='both',expand=True)
+        self.heading.configure(text=title);self.subheading.configure(text=self.PAGES[title][1])
+        for name,b in self.nav.items():b.configure(style='Selected.Nav.TButton' if name==title else 'Nav.TButton')
+    def card(self,parent,title,description=''):
+        p=self.P
+        shell=tk.Frame(parent,bg=p['border'],borderwidth=0);shell.pack(fill='x',expand=False,pady=(0,self.px(12)))
+        f=ttk.Frame(shell,style='Card.TFrame',padding=self.px(14));f.pack(fill='both',expand=True,padx=1,pady=1)
+        ttk.Label(f,text=title,style='CardTitle.TLabel').grid(row=0,column=0,columnspan=2,sticky='w')
+        if description:ttk.Label(f,text=description,style='CardMuted.TLabel',wraplength=self.px(550)).grid(row=1,column=0,columnspan=2,sticky='w',pady=(self.px(3),self.px(10)))
+        f.columnconfigure(0,weight=1);f.columnconfigure(1,weight=1)
+        return f
+    def section(self,tab,title,description=''):
+        return self.card(self.tabs[tab],title,description)
     def install_wheel_bindings(self,widget):
         # Run before widget class bindings so scrolling over a combobox does not change it.
         tags=widget.bindtags()
