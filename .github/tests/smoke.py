@@ -12,7 +12,7 @@ release=Path(__file__).resolve().parents[2]/'release'
 sys.path.insert(0,str(release))
 # Settings needs only pygame's key-name lookup for this UI test.
 sys.modules['pygame']=SimpleNamespace(key=SimpleNamespace(key_code=lambda k:k.lower()))
-from settings import DEFAULTS, Settings
+from settings import DEFAULTS, Settings, section_defaults
 
 root=tk.Tk()
 root.withdraw()
@@ -25,6 +25,7 @@ class FakeApp:
     def __init__(self):self.theme=theme;self.settings=None
     def apply_setting(self,key,value):self.theme[key]=value
     def apply_binding(self,group,name,key):self.theme[group][name]=key
+    def restore_section(self,section):self.theme.update(section_defaults(section))
     def toggle_full(self):pass
     def apply_core_option(self,key,value):pass
 
@@ -42,6 +43,27 @@ try:
         win.refresh_binding_conflicts()
         assert win.conflict_colors['x']!=win.conflict_colors['f1']
         assert win.binding_widgets['keys','A'][0].cget('background')==win.binding_widgets['keys','B'][0].cget('background')
+        win.show_page('Audio');root.update()
+        out,begin,finish,cancel=win.numeric_editors['volume']
+        begin();out.delete(0,'end');out.insert(0,'37');finish()
+        assert theme['volume']==.37 and out.get()=='37%'
+        begin();out.delete(0,'end');out.insert(0,'150');finish()
+        assert theme['volume']==.37 and out.get()=='37%'
+        begin();out.delete(0,'end');out.insert(0,'12');cancel()
+        assert theme['volume']==.37 and out.get()=='37%'
+        before=copy.deepcopy(theme)
+        win.restore_defaults('Audio')
+        assert theme['volume']==DEFAULTS['volume'] and out.get()=='70%'
+        assert all(theme[k]==v for k,v in before.items() if k not in section_defaults('Audio'))
+        win.restore_defaults('Controls')
+        assert theme['keys']==DEFAULTS['keys'] and theme['hotkeys']==DEFAULTS['hotkeys']
+        assert not win.conflict_colors
+        win.show_page('Display');root.update()
+        out,begin,finish,cancel=win.numeric_editors['window_width']
+        begin();out.delete(0,'end');out.insert(0,'1537');finish()
+        assert theme['window_width']==1537 and out.get()=='1537'
+        win.restore_defaults('Display')
+        assert theme['window_width']==DEFAULTS['window_width'] and out.get()=='900'
         win.close();root.update()
 finally:
     root.destroy()
