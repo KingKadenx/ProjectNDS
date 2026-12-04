@@ -106,29 +106,28 @@ class Settings:
         st.map('Vertical.TScrollbar',background=[('active',p['hover'])])
         st.configure('TCheckbutton',background=p['card'],foreground=p['text'],indicatorcolor=p['input'],padding=self.px(4))
         st.map('TCheckbutton',background=[('active',p['card'])],indicatorcolor=[('selected',p['accent']),('!selected',p['input'])])
-        # Render compact, resolution-aware switch indicators with Tk images.
-        self.toggle_images=[]
-        w,h=self.px(38),self.px(20)
-        radius=h/2
-        for enabled in (False,True):
-            im=tk.PhotoImage(master=self.win,width=w,height=h)
-            track=p['accent'] if enabled else p['input']
-            cx=w-radius if enabled else radius
-            knob=max(1,radius-self.px(3))
-            for y in range(h):
-                for x in range(w):
-                    dx=x+.5-min(max(x+.5,radius),w-radius);dy=y+.5-radius
-                    if dx*dx+dy*dy<=radius*radius:
-                        color=p['text'] if (x+.5-cx)**2+dy*dy<=knob*knob else track
-                        im.put(color,(x,y))
-            self.toggle_images.append(im)
-        element='NDS.Toggle.indicator'
-        if element not in st.element_names():
-            st.element_create(element,'image',self.toggle_images[0],('selected',self.toggle_images[1]))
-        else:
-            # The Tcl theme outlives a closed settings window. Use unique element names.
-            element='NDS.Toggle.indicator'+str(id(self))
-            st.element_create(element,'image',self.toggle_images[0],('selected',self.toggle_images[1]))
+        # Cache switch images for the root's lifetime; opening Settings repeatedly
+        # must not leave Tcl theme elements referencing destroyed PhotoImages.
+        w,h=self.px(38),self.px(20);radius=h/2
+        cache=getattr(self.app.tk,'_nds_toggle_images',None)
+        if cache is None:cache={};self.app.tk._nds_toggle_images=cache
+        element=f'NDS.Toggle.indicator{w}x{h}'
+        if element not in cache:
+            images=[]
+            for enabled in (False,True):
+                im=tk.PhotoImage(master=self.app.tk,width=w,height=h)
+                track=p['accent'] if enabled else p['input']
+                cx=w-radius if enabled else radius
+                knob=max(1,radius-self.px(3))
+                for y in range(h):
+                    for x in range(w):
+                        dx=x+.5-min(max(x+.5,radius),w-radius);dy=y+.5-radius
+                        if dx*dx+dy*dy<=radius*radius:
+                            color=p['text'] if (x+.5-cx)**2+dy*dy<=knob*knob else track
+                            im.put(color,(x,y))
+                images.append(im)
+            st.element_create(element,'image',images[0],('selected',images[1]))
+            cache[element]=images
         st.layout('Toggle.TCheckbutton',[('Checkbutton.padding',{'sticky':'nswe','children':[(element,{'side':'left','sticky':''})]})])
         st.configure('Toggle.TCheckbutton',background=p['card'],padding=self.px(3))
         st.map('Toggle.TCheckbutton',background=[('active',p['card'])])
@@ -154,9 +153,15 @@ class Settings:
         if self.wheel_tag not in tags:widget.bindtags((self.wheel_tag,)+tags)
         for child in widget.winfo_children():self.install_wheel_bindings(child)
     def scroll_content(self,event):
-        widget=event.widget;canvas=None
+        # Windows Tk can send wheel events to the focused widget rather than the hover target.
+        try:widget=self.win.winfo_containing(event.x_root,event.y_root) or event.widget
+        except (AttributeError,tk.TclError):widget=event.widget
+        canvas=None
         while widget is not None:
             if widget in self.canvases.values():canvas=widget;break
+            for title,page in self.pages.items():
+                if widget is page:canvas=self.canvases[title];break
+            if canvas is not None:break
             widget=getattr(widget,'master',None)
         if canvas is None:return
         number=getattr(event,'num',None)
