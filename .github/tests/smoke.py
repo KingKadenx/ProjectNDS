@@ -174,6 +174,22 @@ with tempfile.TemporaryDirectory() as d:
 from core import GoogleDrive,google_client_config
 cfg={'installed':{'client_id':'test.apps.googleusercontent.com','client_secret':'test'}}
 assert google_client_config(cfg)['client_id']=='test.apps.googleusercontent.com'
+# An official release must sign in without a local JSON file; existing
+# installs retain their own client identity and associated token.
+import core as core_module
+with tempfile.TemporaryDirectory() as d:
+    drive=GoogleDrive.__new__(GoogleDrive)
+    drive.config_path=Path(d)/'desktop-client.json'
+    original=core_module.GOOGLE_BUNDLED_CLIENT
+    try:
+        core_module.GOOGLE_BUNDLED_CLIENT=google_client_config(cfg)
+        assert drive.configured() and not drive.config_path.exists()
+        assert drive.credentials()==google_client_config(cfg)
+        custom={'installed':{'client_id':'custom.apps.googleusercontent.com','client_secret':'custom'}}
+        drive.config_path.write_text(json.dumps(custom))
+        assert drive.credentials()==google_client_config(custom)
+    finally:core_module.GOOGLE_BUNDLED_CLIENT=original
+
 try:google_client_config({'web':cfg['installed']})
 except ValueError:pass
 else:raise AssertionError('Web credentials accepted')
