@@ -374,7 +374,7 @@ class Settings:
         v=tk.DoubleVar(value=self.app.theme[key]);self.vars.append(v)
         # Volume is displayed as a percentage rather than the internal 0–1 fraction.
         unit=100 if key=='volume' else 1
-        suffix='%' if key=='volume' else ''
+        suffix='%' if key=='volume' else ('×' if key=='fast_speed' else '')
         editing=False
         def formatted(value):return f'{value*unit:g}'+suffix
         display=tk.StringVar(value=formatted(v.get()));self.vars.append(display)
@@ -405,7 +405,7 @@ class Settings:
             if not editing:return
             editing=False
             try:
-                raw=display.get().strip().removesuffix('%') if suffix else display.get().strip()
+                raw=display.get().strip().removesuffix(suffix) if suffix else display.get().strip()
                 value=float(raw)/unit
                 if not math.isfinite(value) or not lo<=value<=hi:raise ValueError()
                 if step>=1 and not value.is_integer():raise ValueError()
@@ -460,7 +460,7 @@ class Settings:
         f=self.section('Display','Window size')
         self.scale(f,'Window width','window_width',480,3840,20);self.scale(f,'Window height','window_height',420,2160,20);self.row(f,'Fullscreen',ttk.Button(f,text='Toggle fullscreen',command=self.app.toggle_full))
         f=self.section('Emulation','Speed and behavior')
-        self.scale(f,'Normal speed multiplier','speed',.25,4,.25);self.scale(f,'Fast-forward multiplier','fast_speed',1,8,.5);self.check(f,'Pause when game loses focus','pause_unfocused')
+        self.scale(f,'Normal speed multiplier','speed',.25,4,.25);self.scale(f,'Fast-forward speed (1–10×)','fast_speed',1,10,.5);self.check(f,'Pause when game loses focus','pause_unfocused')
         f=self.section('Emulation','Save states and game')
         self.scale(f,'Save state slot','state_slot',1,10);self.row(f,'Game',ttk.Button(f,text='Reload ROM (save in game first)',command=self.reload_rom))
         f=self.section('Emulation','Resume on startup','Reopen the last successfully loaded game and restore its newest existing save state across all ten slots. No new state is created automatically.')
@@ -668,6 +668,7 @@ class Settings:
         self.install_wheel_bindings(parent)
     def save_cheats(self,entries,core=None):
         try:
+            if getattr(self.app,'job',None) is not None:raise RuntimeError('Wait for the current operation to finish.')
             if core is not None and core is not self.app.core:raise RuntimeError('ROM changed; reopen the cheat editor.')
             self.app.core.replace_cheats(entries);self.cheat_tab();self.note.set('Cheats saved. Changes apply on the next emulated frame.');return True
         except Exception as e:self.note.set(str(e));self.cheat_tab();return False
@@ -702,6 +703,7 @@ class Settings:
                 n=name.get().strip()
                 if not n or len(n)>120:raise ValueError('Enter a name (1–120 characters).')
                 code=normalize_cheat(editor.get('1.0','end-1c'))
+                if getattr(self.app,'job',None) is not None:raise RuntimeError('Wait for the current operation to finish.')
                 if core is not self.app.core:raise RuntimeError('ROM changed; reopen the editor.')
                 entries=copy.deepcopy(core.cheats)
                 new={'name':n,'code':code,'enabled':enabled.get()}
