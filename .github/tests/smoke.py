@@ -39,6 +39,17 @@ try:
         assert len(win.binding_widgets)==len(theme['keys'])+len(theme['hotkeys'])
         for page in win.pages:
             win.show_page(page);root.update()
+            assert sum(item.selected for item in win.nav.values())==1
+            assert win.nav[page].selected
+            assert len(win.nav[page].find_withtag('highlight'))==6
+            for item in win.nav.values():
+                assert item.find_withtag('icon')
+                label=item.find_withtag('label')[0]
+                assert item.coords(label)==[float(win.px(48)),item.winfo_height()/2]
+                assert item.winfo_height()==win.px(44)
+        assert win.nav['Cheats'].icon=='shark'
+        assert win.nav['Appearance'].icon=='brush'
+        assert win.nav['Display'].icon=='monitor'
         app.theme['keys']['A']='x';app.theme['keys']['B']='x'
         app.theme['hotkeys']['Save state']='f1';app.theme['hotkeys']['Load state']='f1'
         win.refresh_binding_conflicts()
