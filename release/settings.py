@@ -14,11 +14,12 @@ DEFAULTS={
  'pad_buttons':{'A':0,'B':1,'X':2,'Y':3,'L':4,'R':5,'Select':6,'Start':7},
  'hotkeys':{'Open':'f1','Pause':'tab','Save state':'f5','Load state':'f8','Fullscreen':'f11','Reload UI':'f12','Layout':'f6','Speed':'f7','Settings':'f2'},
  'keys':{'A':'x','B':'z','X':'s','Y':'a','L':'q','R':'w','Start':'return','Select':'backspace','Up':'up','Down':'down','Left':'left','Right':'right'},
+ 'slot_keys':{f'Slot {i}':f'f{i}' for i in range(1,11)},'slot_save_modifier':'Shift','slot_load_modifier':'Ctrl',
  'core_options':{},'title':'Project NDS','subtitle':'Nintendo DS • university emulator project','background':'#11151F','panel':'#202838','accent':'#8AB4F8','text':'#E7EDF7','muted_color':'#9AAAC1'}
 LAYOUTS=('vertical','horizontal','top-large','bottom-large','top-only','bottom-only')
 SECTION_DEFAULTS={
     'Audio':('volume','muted','mute_unfocused','audio_fast'),
-    'Controls':('keys','hotkeys','pad_buttons','gamepad'),
+    'Controls':('keys','hotkeys','pad_buttons','gamepad','slot_keys','slot_save_modifier','slot_load_modifier'),
     'Display':('layout','swap_screens','screen_gap','screen_filter','integer_scale','show_status','ui_scale','window_width','window_height'),
     'Emulation':('speed','fast_speed','pause_unfocused','state_slot','auto_update','reopen_last_rom','resume_last_state','cloud_enabled','cloud_folder'),
     'Appearance':('title','subtitle','background','panel','accent','text','muted_color'),
@@ -33,10 +34,16 @@ def read_config(root):
     if isinstance(raw.get('muted'),str):raw['muted_color']=raw.pop('muted')
     cfg=copy.deepcopy(DEFAULTS)
     for k,v in raw.items():
-        if k in ('keys','hotkeys','pad_buttons','core_options') and isinstance(v,dict):cfg[k].update(v)
+        if k in ('keys','hotkeys','pad_buttons','core_options','slot_keys') and isinstance(v,dict):cfg[k].update(v)
         else:cfg[k]=v
     if not cfg.get('audio_fast_migrated'):
         cfg['audio_fast']=True;cfg['audio_fast_migrated']=True
+    cfg['speed']=1.
+    try:cfg['fast_speed']=round(max(1.,min(50.,float(cfg['fast_speed']))),1)
+    except (TypeError,ValueError):cfg['fast_speed']=2.
+    for key,default in [('slot_save_modifier','Shift'),('slot_load_modifier','Ctrl')]:
+        if cfg[key] not in ('Shift','Ctrl','Alt','Shift+Ctrl','Shift+Alt','Ctrl+Alt'):cfg[key]=default
+    if cfg['slot_save_modifier']==cfg['slot_load_modifier']:cfg['slot_load_modifier']='Ctrl' if cfg['slot_save_modifier']!='Ctrl' else 'Shift'
     return cfg
 
 def save_config(root,cfg):
@@ -141,11 +148,11 @@ class SidebarItem(tk.Canvas):
         def points(coords):
             return [ox+x*scale if i%2==0 else oy+x*scale for i,x in enumerate(coords)]
         def line(*coords,**kwargs):
-            self.create_line(*points(coords),fill=color,width=max(1,1.8*scale),capstyle='round',joinstyle='round',tags='icon',**kwargs)
+            self.create_line(*points(coords),fill=color,width=max(1,1.25*scale),capstyle='round',joinstyle='round',tags='icon',**kwargs)
         def oval(x1,y1,x2,y2,fill=''):
-            self.create_oval(*points((x1,y1,x2,y2)),outline=color,fill=fill,width=max(1,1.8*scale),tags='icon')
+            self.create_oval(*points((x1,y1,x2,y2)),outline=color,fill=fill,width=max(1,1.25*scale),tags='icon')
         def polygon(*coords,fill=''):
-            self.create_polygon(*points(coords),outline=color,fill=fill,width=max(1,1.8*scale),joinstyle='round',tags='icon')
+            self.create_polygon(*points(coords),outline=color,fill=fill,width=max(1,1.25*scale),joinstyle='round',tags='icon')
         name=self.icon
         if name=='speaker':
             polygon(3,9,7,9,12,5,12,19,7,15,3,15)
@@ -175,9 +182,11 @@ class SidebarItem(tk.Canvas):
                 line(pos,2,pos,5);line(pos,19,pos,22)
                 line(2,pos,5,pos);line(19,pos,22,pos)
         elif name=='shark':
-            # Tail, dorsal fin, streamlined body, gill and eye.
-            polygon(2,5,7,10,10,8,13,2,15,9,19,10,22,13,19,16,14,18,11,21,10,17,7,15,2,20,4,13)
-            oval(17,11,18.5,12.5,color);line(15,13,14,16)
+            # Front-facing shark rising toward a small fish; open upward jaw.
+            line(7,22,6,16,3,18,5,11,4,6,8,8,10,13,12,15,14,13,16,8,20,6,19,11,21,18,18,16,17,22)
+            line(8,8,8,11,10,10);line(16,8,16,11,14,10)
+            oval(7,13,8.5,14.5,color);oval(15.5,13,17,14.5,color)
+            line(9,4,12,2,15,4,12,5,9,4);line(9,4,7,2,7,5,9,4)
         self.create_text(p(48),h/2,anchor='w',text=self.title,fill=color,font=('Segoe UI',10,'bold' if self.selected else 'normal'),tags='label')
         if self.focus_get() is self and not self.selected:
             self.create_line(p(5),h-p(4),w-p(5),h-p(4),fill=palette['muted'],width=p(1),dash=(p(2),p(2)),tags='focus')
@@ -194,8 +203,8 @@ class Settings:
         dw,dh=self.win.winfo_screenwidth(),self.win.winfo_screenheight()
         w,h=min(self.px(1120),max(360,dw-80)),min(self.px(710),max(360,dh-100))
         self.win.geometry(f'{w}x{h}+{max(0,(dw-w)//2)}+{max(0,(dh-h)//2)}');self.win.minsize(min(w,self.px(720)),min(h,self.px(440)));self.win.protocol('WM_DELETE_WINDOW',self.close)
-        self.capture=None;self.note=tk.StringVar(value='Changes are saved automatically.')
-        self.vars=[];self.value_refresh={};self.numeric_editors={};self.tabs={};self.canvases={};self.pages={};self.nav={};self.binding_widgets={};self.conflict_colors={};self.wheel_remainder=0;self.active_page=None
+        self.google_cancel=None;self.capture=None;self.note=tk.StringVar(value='Changes are saved automatically.')
+        self.vars=[];self.value_refresh={};self.numeric_editors={};self.tabs={};self.canvases={};self.pages={};self.nav={};self.binding_widgets={};self.conflict_colors={};self.wheel_remainder=0;self.active_page=None;self.built_pages=set()
         self.wheel_tag='ProjectNDSSettingsWheel'+str(id(self))
         for sequence in ('<MouseWheel>','<Button-4>','<Button-5>'):self.win.bind_class(self.wheel_tag,sequence,self.scroll_content)
         self.win.bind_class(self.wheel_tag,'<KeyPress>',self.on_key)
@@ -225,7 +234,9 @@ class Settings:
             inner.bind('<Configure>',lambda e,c=canvas:c.configure(scrollregion=c.bbox('all')))
             canvas.bind('<Configure>',lambda e,c=canvas,w=wid:c.itemconfigure(w,width=e.width))
             inner.columnconfigure(0,weight=1);self.tabs[title]=inner;self.canvases[title]=canvas
-        self.build();self.show_page('Controls');self.install_wheel_bindings(self.win)
+        # Build only the small first page. Expensive controls/core options are
+        # constructed when selected, not while opening the settings window.
+        self.install_wheel_bindings(self.win);self.show_page('Audio')
         self.win.deiconify();self.win.update_idletasks();self.dark_titlebar();self.win.lift();self.win.focus_force()
     def dark_titlebar(self,window=None):
         window=window or self.win
@@ -269,12 +280,15 @@ class Settings:
                 track=p['accent'] if enabled else p['input']
                 cx=w-radius if enabled else radius
                 knob=max(1,radius-self.px(3))
+                # Batch contiguous pixels into Tcl calls rather than one call per pixel.
                 for y in range(h):
+                    row=[];start=None
                     for x in range(w):
                         dx=x+.5-min(max(x+.5,radius),w-radius);dy=y+.5-radius
                         if dx*dx+dy*dy<=radius*radius:
-                            color=p['text'] if (x+.5-cx)**2+dy*dy<=knob*knob else track
-                            im.put(color,(x,y))
+                            if start is None:start=x
+                            row.append(p['text'] if (x+.5-cx)**2+dy*dy<=knob*knob else track)
+                    if row:im.put('{'+ ' '.join(row)+'}',(start,y))
                 images.append(im)
             st.element_create(element,'image',images[0],('selected',images[1]))
             cache[element]=images
@@ -287,7 +301,8 @@ class Settings:
         self.active_page=title;self.pages[title].pack(fill='both',expand=True)
         self.heading.configure(text=title);self.subheading.configure(text=self.PAGES[title][1])
         self.reset_button.configure(text='Disable all' if title=='Cheats' else 'Restore defaults')
-        if title=='Cheats':self.cheat_tab()
+        if title not in self.built_pages:
+            self.built_pages.add(title);self.build_page(title);self.install_wheel_bindings(self.tabs[title])
         for name,b in self.nav.items():b.set_selected(name==title)
     def confirm_reset(self):
         section=self.active_page
@@ -360,14 +375,20 @@ class Settings:
         self.win.unbind_class(self.wheel_tag,'<KeyPress>')
         self.win.destroy();self.app.settings=None
     def changed(self,key,value):
-        try:self.app.apply_setting(key,value);self.note.set('Applied and saved: '+key);return True
+        try:
+            if key in ('slot_save_modifier','slot_load_modifier'):
+                other='slot_load_modifier' if key=='slot_save_modifier' else 'slot_save_modifier'
+                if self.app.theme[other]==value:raise ValueError('Save and load must use different modifiers.')
+            self.app.apply_setting(key,value)
+            if key in ('slot_save_modifier','slot_load_modifier'):self.refresh_binding_conflicts()
+            self.note.set('Applied and saved: '+key);return True
         except Exception as e:self.note.set(str(e));return False
     def row(self,f,label,widget):
         n=f.grid_size()[1];ttk.Label(f,text=label,style='Card.TLabel',wraplength=self.px(250)).grid(row=n,column=0,sticky='w',padx=(0,self.px(12)),pady=self.px(5));widget.grid(row=n,column=1,sticky='ew',pady=self.px(5))
     def check(self,f,label,key):
         v=tk.BooleanVar(value=self.app.theme[key]);self.vars.append(v);self.track(key,lambda:v.set(self.app.theme[key]));w=ttk.Checkbutton(f,variable=v,command=lambda:self.changed(key,v.get()),style='Toggle.TCheckbutton');self.row(f,label,w);w.grid_configure(sticky='e')
     def choice(self,f,label,key,values):
-        v=tk.StringVar(value=str(self.app.theme[key]));self.vars.append(v);self.track(key,lambda:v.set(str(self.app.theme[key])));w=ttk.Combobox(f,textvariable=v,values=values,state='readonly');w.bind('<<ComboboxSelected>>',lambda e:self.changed(key,v.get()));self.row(f,label,w)
+        v=tk.StringVar(value=str(self.app.theme[key]));self.vars.append(v);self.track(key,lambda:v.set(str(self.app.theme[key])));w=ttk.Combobox(f,textvariable=v,values=values,state='readonly');w.bind('<<ComboboxSelected>>',lambda e:v.set(self.app.theme[key]) if not self.changed(key,v.get()) else None);self.row(f,label,w)
     def scale(self,f,label,key,lo,hi,step=1):
         import math
         box=ttk.Frame(f,style='Card.TFrame')
@@ -426,10 +447,13 @@ class Settings:
         outline=tk.Frame(f,bg=self.P['card'],borderwidth=0,highlightthickness=0)
         b=ttk.Button(outline,text=value,style='Key.TButton',width=11);b.pack(fill='both',expand=True,padx=self.px(2),pady=self.px(2));b.configure(command=lambda:self.begin_capture(group,name,b));self.binding_widgets[(group,name)]=(outline,b)
         outline.grid(row=row,column=col+1,sticky='ew',padx=(0,self.px(9)),pady=self.px(2))
-    def build(self):
+    def build_page(self,title):
+        {'Audio':self.build_audio,'Controls':self.build_controls,'Display':self.build_display,'Emulation':self.build_emulation,'Appearance':self.build_appearance,'Core options':self.core_tab,'Cheats':self.cheat_tab}[title]()
+    def build_audio(self):
         f=self.section('Audio','Playback','Adjust sound without restarting the game.')
         self.scale(f,'Volume (0–100%)','volume',0,1,.01)
         for label,key in [('Mute all sound','muted'),('Mute when unfocused','mute_unfocused'),('Audio during fast-forward','audio_fast')]:self.check(f,label,key)
+    def build_controls(self):
         f=self.section('Controls','Input setup','Choose a binding to assign a different key.')
         self.check(f,'Enable gamepad (D-pad / stick)','gamepad')
         group=ttk.Frame(self.tabs['Controls']);group.pack(fill='x');group.columnconfigure(0,weight=3);group.columnconfigure(1,weight=2)
@@ -448,19 +472,25 @@ class Settings:
             self.binding(ds,'keys',name,value,2+i//2,2*(i%2))
         hot=self.card(right,'Hotkeys','Emulator shortcuts and quick actions.')
         for i,(name,value) in enumerate(self.app.theme['hotkeys'].items()):self.binding(hot,'hotkeys',name,value,2+i,0)
+        slots=self.section('Controls','Save-state slot shortcuts','Choose a modifier for saving and loading, then edit the key for each of the ten slots. Slot shortcuts take priority over unmodified hotkeys.')
+        modifiers=('Shift','Ctrl','Alt','Shift+Ctrl','Shift+Alt','Ctrl+Alt')
+        self.choice(slots,'Save modifier','slot_save_modifier',modifiers);self.choice(slots,'Load modifier','slot_load_modifier',modifiers)
+        for name,value in self.app.theme['slot_keys'].items():self.binding(slots,'slot_keys',name,value,slots.grid_size()[1],0)
         self.refresh_binding_conflicts()
         ttk.Label(self.tabs['Controls'],text='Matching outlines indicate shared keys. All assigned actions run.',style='Muted.TLabel',wraplength=self.px(680)).pack(anchor='w',pady=(0,self.px(12)))
         f=self.section('Controls','Controller mappings','Button index: -1 disables the mapping.')
         for name,value in self.app.theme['pad_buttons'].items():
             v=tk.StringVar(value=str(value));self.vars.append(v);self.track('pad_buttons',lambda n=name,var=v:var.set(str(self.app.theme['pad_buttons'][n])));w=ttk.Combobox(f,textvariable=v,values=tuple(range(-1,32)),state='readonly');w.bind('<<ComboboxSelected>>',lambda e,n=name,var=v:self.app.apply_binding('pad_buttons',n,int(var.get())));self.row(f,name,w)
+    def build_display(self):
         f=self.section('Display','Screen arrangement','Choose how the two Nintendo DS screens are displayed.')
         self.choice(f,'Screen layout','layout',LAYOUTS);self.scale(f,'Screen gap (scaled pixels)','screen_gap',0,80);self.check(f,'Swap top / bottom screens','swap_screens')
         f=self.section('Display','Image and interface','Use nearest-neighbor and integer scaling for crisp pixels.')
         self.choice(f,'Interface scale (reopen Settings to resize)','ui_scale',('Auto','75%','100%','125%','150%','175%','200%','225%','250%','300%'));self.choice(f,'Image filter','screen_filter',('nearest','linear'));self.check(f,'Integer scaling','integer_scale');self.check(f,'Show status footer','show_status')
         f=self.section('Display','Window size')
         self.scale(f,'Window width','window_width',480,3840,20);self.scale(f,'Window height','window_height',420,2160,20);self.row(f,'Fullscreen',ttk.Button(f,text='Toggle fullscreen',command=self.app.toggle_full))
+    def build_emulation(self):
         f=self.section('Emulation','Speed and behavior')
-        self.scale(f,'Normal speed multiplier','speed',.25,4,.25);self.scale(f,'Fast-forward speed (1–10×)','fast_speed',1,10,.1);self.check(f,'Pause when game loses focus','pause_unfocused')
+        self.scale(f,'Fast-forward speed (1–50×)','fast_speed',1,50,.1);self.check(f,'Pause when game loses focus','pause_unfocused')
         f=self.section('Emulation','Save states and game')
         self.scale(f,'Save state slot','state_slot',1,10);self.row(f,'Game',ttk.Button(f,text='Reload ROM (save in game first)',command=self.reload_rom))
         f=self.section('Emulation','Resume on startup','Reopen the last successfully loaded game and restore its newest existing save state across all ten slots. No new state is created automatically.')
@@ -481,6 +511,7 @@ class Settings:
             ttk.Button(config,text='Import OAuth client JSON',command=self.configure_google).pack(side='left')
             ttk.Button(config,text='Google Cloud setup',command=self.open_google_setup).pack(side='left',padx=self.px(8))
         self.refresh_google_status()
+    def build_appearance(self):
         f=self.section('Appearance','Application identity')
         for key in ('title','subtitle'):self.entry(f,key.capitalize(),key)
         f=self.section('Appearance','Game window palette','Select a custom hexadecimal color.')
@@ -495,7 +526,6 @@ class Settings:
             def refresh(k=key,w=b,c=swatch,i=shape):
                 w.configure(text=self.app.theme[k]);c.itemconfigure(i,fill=self.app.theme[k])
             self.track(key,refresh);self.color_swatches[key]=(swatch,shape);self.row(f,key.replace('_',' ').title(),box)
-        self.core_tab();self.cheat_tab()
     def refresh_google_status(self):
         try:
             drive=GoogleDrive()
@@ -602,6 +632,7 @@ class Settings:
         groups={}
         for (group,name),(outline,button) in self.binding_widgets.items():
             key=self.app.theme[group][name];code=pg.key.key_code(key)
+            if group=='slot_keys':code=('slot',code)
             groups.setdefault(code,[]).append((outline,button,key))
         duplicates={code for code,items in groups.items() if len(items)>1}
         palette=('#E34B54','#259E58','#3179D8','#A05BD4','#DB861F','#009AAB','#CF429B','#94752B','#6176AD','#849B27','#C65F3B','#6279C9','#598C86','#985E82')
@@ -610,9 +641,9 @@ class Settings:
         self.conflict_colors={code:c for code,c in self.conflict_colors.items() if code in duplicates and code not in preferred and c not in preferred.values()}
         self.conflict_colors.update({code:c for code,c in preferred.items() if code in duplicates})
         used=set(self.conflict_colors.values())
-        for code in sorted(duplicates):
+        for code in sorted(duplicates,key=str):
             if code not in self.conflict_colors:
-                color=next(c for c in palette if c not in used and c not in preferred.values()) if any(c not in used and c not in preferred.values() for c in palette) else next(c for c in palette if c not in used)
+                color=next((c for c in palette if c not in used and c not in preferred.values()),next((c for c in palette if c not in used),palette[len(used)%len(palette)]))
                 self.conflict_colors[code]=color;used.add(color)
         neutral=self.P['card']
         for code,items in groups.items():
@@ -632,6 +663,7 @@ class Settings:
             except Exception as e:self.note.set(str(e))
         self.refresh_binding_conflicts();return 'break'
     def core_tab(self):
+        if 'Core options' not in self.built_pages:return
         parent=self.tabs['Core options'];[w.destroy() for w in parent.winfo_children()]
         f=self.section('Core options','Core configuration','Some options require a ROM reload. Renderer and layout options controlled by the frontend are locked.')
         ttk.Button(f,text='Refresh options',command=self.core_tab).grid(row=2,columnspan=2,sticky='w',pady=self.px(6))
@@ -643,6 +675,7 @@ class Settings:
             if info:ttk.Label(f,text=info,style='CardMuted.TLabel',wraplength=self.px(580)).grid(row=f.grid_size()[1],columnspan=2,sticky='w',pady=(0,self.px(8)))
         self.install_wheel_bindings(parent)
     def cheat_tab(self):
+        if 'Cheats' not in self.built_pages:return
         parent=self.tabs['Cheats']
         for w in parent.winfo_children():w.destroy()
         core=getattr(self.app,'core',None)
