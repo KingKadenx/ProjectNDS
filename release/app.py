@@ -325,6 +325,8 @@ class App:
         elif self.core:self.paused=False
     def load(self,path):
         try:
+            path=Path(path).expanduser().resolve(strict=True)
+            if not path.is_file():raise ValueError('ROM file not found')
             if self.core:self.core.close();self.core=None
             if self.sound:self.sound.clear();self.sound=None
             self.frame=None;self.last_frame_obj=None;self.last_message_count=0
@@ -336,10 +338,41 @@ class App:
             (ROOT/'core_options_available.json').write_text(json.dumps(c.option_defs,indent=2),encoding='utf-8')
             self.sync_audio()
             if self.settings:self.settings.core_tab();self.settings.cheat_tab()
+            self.theme['last_rom']=str(path)
+            try:save_config(ROOT,self.theme)
+            except OSError as e:self.msg('Could not remember ROM: '+str(e));return True
             self.msg('Loaded '+self.rom.name+(' | audio unavailable' if not self.sound.enabled else ''))
+            return True
         except Exception as e:
             self.msg('Load failed: '+str(e));traceback.print_exc()
             if self.settings:self.settings.core_tab();self.settings.cheat_tab()
+            return False
+    def resume_on_startup(self):
+        if not self.theme.get('reopen_last_rom',True):return
+        previous=self.theme.get('last_rom','')
+        if not isinstance(previous,str) or not previous:return
+        try:
+            path=Path(previous)
+            if path.suffix.lower()!='.nds' or not path.is_file():
+                self.msg('Last ROM missing. Open a ROM to continue.');return
+            if not self.load(path):return
+            if not self.theme.get('resume_last_state',True):return
+            try:
+                slot=self.core.resume_latest_state()
+            except Exception as e:
+                # A rejected state can partially modify core memory. Reboot the
+                # console from the existing ROM and battery save, without saving
+                # the failed restore back to disk first.
+                self.core.reset();self.core.import_save();self.core.last_save=time.monotonic()
+                self.msg('Could not resume save state; started ROM normally: '+str(e));return
+            if slot is not None:
+                self.theme['state_slot']=slot
+                try:save_config(ROOT,self.theme)
+                except OSError:pass
+                if self.sound:self.sound.clear()
+                self.next_frame=time.monotonic()
+                self.msg('Resumed '+self.rom.name+' | save state slot '+str(slot))
+        except Exception as e:self.msg('Startup resume unavailable: '+str(e))
     def toggle_full(self):
         self.full=not self.full
         self.screen=pg.display.set_mode((0,0),pg.FULLSCREEN) if self.full else pg.display.set_mode((self.theme['window_width'],self.theme['window_height']),pg.RESIZABLE)
@@ -520,5 +553,6 @@ if __name__=='__main__':
     app=App()
     try:
         if len(sys.argv)>1:app.load(sys.argv[1])
+        else:app.resume_on_startup()
         app.run()
     finally:app.close()
