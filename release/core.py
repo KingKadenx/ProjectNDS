@@ -84,6 +84,9 @@ GOOGLE_SCOPE='https://www.googleapis.com/auth/drive.file'
 GOOGLE_API='https://www.googleapis.com/drive/v3'
 GOOGLE_TOKEN='https://oauth2.googleapis.com/token'
 GOOGLE_FOLDER='Project NDS Cloud Saves'
+# Official release workflow injects the public desktop application identity.
+# Never put individual users' access or refresh tokens here.
+GOOGLE_BUNDLED_CLIENT = None  # RELEASE_OAUTH_CLIENT
 
 def google_private_dir():
     if os.name!='nt':raise RuntimeError('Google sign-in currently supports Windows only.')
@@ -116,17 +119,19 @@ def dpapi(data,decrypt=False):
 class GoogleDrive:
     def __init__(self):
         self.root=google_private_dir();self.config_path=self.root/'desktop-client.json';self.token_path=self.root/'account.dpapi';self.token=None
-    def configured(self):return self.config_path.is_file()
+    def configured(self):return self.config_path.is_file() or GOOGLE_BUNDLED_CLIENT is not None
     def connected(self):return self.token_path.is_file()
     def configure(self,path):
         cfg=google_client_config(json.loads(Path(path).read_text(encoding='utf-8')))
-        old=self.config_path.read_bytes() if self.configured() else None
+        old=self.config_path.read_bytes() if self.config_path.is_file() else None
         data=json.dumps({'installed':cfg}).encode()
         if old!=data:
             self.disconnect();cloud_atomic(self.config_path,data)
     def credentials(self):
-        if not self.configured():raise RuntimeError('Import a Google Desktop OAuth client JSON first.')
-        return google_client_config(json.loads(self.config_path.read_text(encoding='utf-8')))
+        # Retain existing custom credentials so installed sessions keep working.
+        if self.config_path.is_file():return google_client_config(json.loads(self.config_path.read_text(encoding='utf-8')))
+        if GOOGLE_BUNDLED_CLIENT is not None:return google_client_config({'installed':GOOGLE_BUNDLED_CLIENT})
+        raise RuntimeError('This development build has no bundled Google client. Import a Desktop OAuth client JSON.')
     def disconnect(self):
         self.token=None;self.token_path.unlink(missing_ok=True)
     def store_token(self,token):
