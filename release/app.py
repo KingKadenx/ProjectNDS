@@ -161,7 +161,8 @@ import tkinter as tk
 from tkinter import filedialog
 import pygame as pg
 import numpy as np
-from core import Core,GoogleDrive
+from core import Core,GoogleDrive,atomic
+from concurrent.futures import ThreadPoolExecutor
 from settings import Settings,read_config,save_config,core_locked,LAYOUTS,section_defaults
 ROOT=Path(__file__).resolve().parent
 IDS={'B':0,'Y':1,'Select':2,'Start':3,'Up':4,'Down':5,'Left':6,'Right':7,'A':8,'X':9,'L':10,'R':11}
@@ -178,20 +179,28 @@ def pixels(frame):
 
 class Audio:
     def __init__(self,rate,volume):
-        self.buffer=bytearray();self.enabled=False;self.silent=False;self.rate=int(round(rate));self.volume=volume
+        self.buffer=bytearray();self.enabled=False;self.silent=False;self.rate=int(round(rate));self.volume=volume;self.speed=1.;self.phase=0.
         try:
             if pg.mixer.get_init():pg.mixer.quit()
-            pg.mixer.init(frequency=self.rate,size=-16,channels=2,buffer=1024,allowedchanges=0)
+            pg.mixer.init(frequency=self.rate,size=-16,channels=2,buffer=512,allowedchanges=0)
             self.channel=pg.mixer.Channel(0);self.channel.set_volume(volume);self.enabled=True
         except pg.error:pass
     def feed(self,data):
         if not self.enabled or self.silent:return
+        if self.speed!=1 and data:
+            samples=np.frombuffer(data,dtype=np.int16).reshape(-1,2)
+            positions=np.arange(self.phase,len(samples),self.speed)
+            self.phase=(positions[-1]+self.speed-len(samples)) if len(positions) else self.phase-len(samples)
+            if len(positions):data=samples[positions.astype(np.intp)].tobytes()
+            else:data=b''
         self.buffer.extend(data)
-        n=max(1,self.rate//30)*4
+        n=max(1,self.rate//60)*4
         if len(self.buffer)>=n:
             if not self.channel.get_busy():self.channel.play(pg.mixer.Sound(buffer=bytes(self.buffer[:n])));del self.buffer[:n]
             elif self.channel.get_queue() is None:self.channel.queue(pg.mixer.Sound(buffer=bytes(self.buffer[:n])));del self.buffer[:n]
             if len(self.buffer)>n*6:del self.buffer[:-n*2]
+    def set_speed(self,speed):
+        if self.speed!=speed:self.clear();self.speed=speed;self.phase=0.
     def set_silent(self,silent):
         if silent and not self.silent:self.clear()
         self.silent=silent
@@ -230,10 +239,14 @@ class App:
         self.clock=pg.time.Clock()
         self.tk=tk.Tk();self.tk.withdraw();self.tk.attributes('-topmost',True)
         self.update_busy=False;self.restart_args=None
+        self.io=ThreadPoolExecutor(max_workers=1,thread_name_prefix='NDS-cloud');self.disk=ThreadPoolExecutor(max_workers=1,thread_name_prefix='NDS-save');self.job=None;self.pending=[];self.ui_cache_key=None;self.text_cache={};self.scaled_cache={};self.render_dirty=True
         self.settings=None;self.joys={};pg.joystick.init();self.update_title();self.sync_joysticks()
     def px(self,n):return max(1,round(n*self.ui_factor)) if n>0 else round(n*self.ui_factor)
     def refresh_ui(self):
         W,H=self.screen.get_size();mode=self.theme.get('ui_scale','Auto')
+        now=time.monotonic();key=(W,H,mode)
+        if getattr(self,'ui_cache_key',None)==key and now-getattr(self,'ui_checked',0)<.5:return
+        self.ui_cache_key=key;self.ui_checked=now
         if mode=='Auto':
             try:
                 idx=pg.display.get_window_display_index() if hasattr(pg.display,'get_window_display_index') else 0
@@ -252,6 +265,7 @@ class App:
         factor=round(factor*8)/8
         if factor!=self.ui_factor:
             self.ui_factor=factor
+            if hasattr(self,'text_cache'):self.text_cache.clear()
             self.font=pg.font.SysFont('Segoe UI',self.px(17));self.small=pg.font.SysFont('Segoe UI',self.px(14));self.large=pg.font.SysFont('Segoe UI',self.px(26),bold=True)
     def read_theme(self):
         self.theme=read_config(ROOT);self.rebind()
@@ -322,7 +336,7 @@ class App:
         if core_locked(key,self.core.option_defs[key]):raise ValueError('Option controlled by the frontend')
         self.core.set_option(key,value);self.theme['core_options'][key]=value;save_config(ROOT,self.theme)
     def sync_audio(self):
-        if self.sound:self.sound.set_silent(self.theme['muted'] or (self.theme['mute_unfocused'] and not pg.key.get_focused()) or (not self.theme['audio_fast'] and self.multiplier()!=1) or self.paused)
+        if self.sound:self.sound.set_speed(self.multiplier());self.sound.set_silent(self.theme['muted'] or (self.theme['mute_unfocused'] and not pg.key.get_focused()) or (not self.theme['audio_fast'] and self.multiplier()!=1) or self.paused)
     def multiplier(self):return self.theme['fast_speed'] if self.fast else self.theme['speed']
     def sync_joysticks(self):
         for i in range(pg.joystick.get_count()):
@@ -344,49 +358,114 @@ class App:
     def update_title(self):pg.display.set_caption(self.theme['title'])
     def msg(self,s):self.notice=str(s);self.notice_until=time.monotonic()+7;print(s,flush=True)
     def pick(self):
+        if self.job is not None:self.msg('Please let the current operation finish.');return
         self.paused=True
         if self.sound:self.sound.clear()
         if self.full:self.toggle_full()
         p=filedialog.askopenfilename(parent=self.tk,title='Open Nintendo DS ROM',filetypes=[('Nintendo DS ROM','*.nds'),('All files','*.*')])
         if p:self.load(p)
         elif self.core:self.paused=False
-    def load(self,path):
+    def submit_job(self,work,done,label):
+        if self.job is not None:return False
+        self.job=(self.io.submit(work),done)
+        self.msg(label);return True
+    def poll_jobs(self):
+        if self.job is not None and self.job[0].done():
+            future,done=self.job;self.job=None
+            try:done(future.result())
+            except Exception as e:self.msg(str(e));traceback.print_exc()
+        remaining=[]
+        for future,label in self.pending:
+            if not future.done():remaining.append((future,label));continue
+            try:
+                value=future.result()
+                if value:self.msg(value)
+            except Exception as e:self.msg(label+': '+str(e))
+        self.pending=remaining
+    @staticmethod
+    def cloud_work(core,enabled,import_remote=True,export_existing=True):
+        if not enabled:return ''
+        try:
+            drive=GoogleDrive()
+            if not drive.connected():raise RuntimeError('Sign in to Google in Settings → Emulation')
+            copied,imported=drive.sync(core,import_remote=import_remote,export_existing=export_existing)
+            return f'Google Drive: {copied} uploaded, {imported} restored'
+        except Exception as e:return 'Cloud sync pending: '+str(e)+' (local saves safe)'
+    def load(self,path,after=None):
+        if self.job is not None:self.msg('Another operation is in progress.');return False
         try:
             path=Path(path).expanduser().resolve(strict=True)
             if not path.is_file():raise ValueError('ROM file not found')
             if self.core:self.core.close();self.core=None
             if self.sound:self.sound.clear();self.sound=None
             self.frame=None;self.last_frame_obj=None;self.last_message_count=0
+            self.scaled_cache.clear();self.rom=None;self.paused=True
+            if self.settings:self.settings.core_tab();self.settings.cheat_tab()
             ext='.dll' if sys.platform=='win32' else '.so'
-            c=Core(ROOT/'cores'/('melondsds_libretro'+ext),ROOT,self.theme.get('core_options'))
-            try:c.load(path)
-            except Exception:c.close();raise
-            self.core=c;self.rom=Path(path);self.sound=Audio(c.av.timing.sample_rate or 32768,self.theme.get('volume',.7));self.paused=False;self.fast=False;self.next_frame=time.monotonic()
-            (ROOT/'core_options_available.json').write_text(json.dumps(c.option_defs,indent=2),encoding='utf-8')
-            self.sync_audio()
-            if self.settings:self.settings.core_tab();self.settings.cheat_tab()
-            cloud_result=self.sync_cloud_states(quiet=True)
-            self.theme['last_rom']=str(path)
-            try:save_config(ROOT,self.theme)
-            except OSError as e:self.msg('Could not remember ROM: '+str(e));return True
-            self.msg('Loaded '+self.rom.name+(' | audio unavailable' if not self.sound.enabled else '')+(' | '+cloud_result if cloud_result else ''))
-            return True
-        except Exception as e:
-            self.msg('Load failed: '+str(e));traceback.print_exc()
-            if self.settings:self.settings.core_tab();self.settings.cheat_tab()
-            return False
+            overrides=dict(self.theme.get('core_options',{}));enabled=self.theme.get('cloud_enabled',False)
+            # Finish local save writes before the new ROM's cloud import.
+            barrier=self.disk.submit(lambda:None)
+            def work():
+                barrier.result()
+                c=Core(ROOT/'cores'/('melondsds_libretro'+ext),ROOT,overrides)
+                try:
+                    c.load(path)
+                    return c,self.cloud_work(c,enabled)
+                except Exception:c.close();raise
+            def done(result):
+                c,cloud=result
+                self.core=c;self.rom=path;self.sound=Audio(c.av.timing.sample_rate or 32768,self.theme.get('volume',.7))
+                self.paused=False;self.fast=False;self.next_frame=time.monotonic()
+                try:
+                    (ROOT/'core_options_available.json').write_text(json.dumps(c.option_defs,indent=2),encoding='utf-8')
+                    self.theme['last_rom']=str(path);save_config(ROOT,self.theme)
+                except OSError as e:self.msg(str(e))
+                if self.settings:self.settings.core_tab();self.settings.cheat_tab()
+                self.sync_audio()
+                self.msg('Loaded '+path.name+(' | '+cloud if cloud else ''))
+                if after:after()
+            return self.submit_job(work,done,'Loading '+path.name+'…')
+        except Exception as e:self.msg('Load failed: '+str(e));return False
     def sync_cloud_states(self,quiet=False,import_remote=True,slot=None):
         if not self.theme.get('cloud_enabled',False) or not self.core:return ''
-        try:
-            if slot is not None:self.core.queue_cloud_state(slot)
-            drive=GoogleDrive()
-            if not drive.connected():raise RuntimeError('Sign in to Google in Settings → Emulation')
-            copied,imported=drive.sync(self.core,import_remote=import_remote)
-            result=f'Google Drive: {copied} uploaded, {imported} restored'
-        except Exception as exc:
-            result='Cloud sync pending: '+str(exc)+' (local saves safe)'
-        if not quiet:self.msg(result)
-        return result
+        if self.job is not None:return 'Another operation is in progress.'
+        core=self.core;barrier=self.disk.submit(lambda:None)
+        def work():
+            barrier.result();return self.cloud_work(core,True,import_remote)
+        self.submit_job(work,lambda value:self.msg(value),'Synchronizing Google Drive…')
+        return 'Cloud sync started.'
+    def save_state_async(self):
+        if self.job is not None:return
+        core=self.core;slot=int(self.theme['state_slot']);path=core.state_file(slot)
+        data=core.capture_state();enabled=self.theme.get('cloud_enabled',False)
+        # Capture the exact frame on the emulation thread; write on a separate
+        # serial queue so disk writes and uploads cannot block the UI.
+        def write():
+            atomic(path,data)
+            stamp=path.stat().st_mtime_ns
+            if enabled:core.queue_cloud_state(slot,data,stamp)
+            return 'State saved: slot '+str(slot)
+        future=self.disk.submit(write);self.pending.append((future,'Save failed'))
+        if enabled:
+            def upload():
+                future.result()
+                return self.cloud_work(core,True,False,False)
+            self.pending.append((self.io.submit(upload),'Cloud sync pending'))
+        self.msg('Saving state: slot '+str(slot)+'…')
+    def load_state_async(self):
+        if self.job is not None:return
+        core=self.core;slot=int(self.theme['state_slot']);was_paused=self.paused;self.paused=True
+        enabled=self.theme.get('cloud_enabled',False);barrier=self.disk.submit(lambda:None)
+        def work():
+            barrier.result();return self.cloud_work(core,enabled)
+        def done(cloud):
+            try:
+                core.resume_state(slot=slot)
+                self.frame=None;self.last_frame_obj=None;self.scaled_cache.clear()
+                if self.sound:self.sound.clear()
+                self.msg('State loaded: slot '+str(slot)+(' | '+cloud if cloud else ''))
+            finally:self.paused=was_paused;self.next_frame=time.monotonic()
+        self.submit_job(work,done,'Loading state: slot '+str(slot)+'…')
     def resume_on_startup(self):
         if not self.theme.get('reopen_last_rom',True):return
         previous=self.theme.get('last_rom','')
@@ -395,26 +474,25 @@ class App:
             path=Path(previous)
             if path.suffix.lower()!='.nds' or not path.is_file():
                 self.msg('Last ROM missing. Open a ROM to continue.');return
-            if not self.load(path):return
-            if not self.theme.get('resume_last_state',True):return
-            try:
-                slot=self.core.resume_latest_state()
-            except Exception as e:
-                # A rejected state can partially modify core memory. Reboot the
-                # console from the existing ROM and battery save, without saving
-                # the failed restore back to disk first.
-                self.core.reset();self.core.import_save();self.core.last_save=time.monotonic()
-                self.msg('Could not resume save state; started ROM normally: '+str(e));return
-            if slot is not None:
-                self.theme['state_slot']=slot
-                try:save_config(ROOT,self.theme)
-                except OSError:pass
-                if self.sound:self.sound.clear()
-                self.next_frame=time.monotonic()
-                self.msg('Resumed '+self.rom.name+' | save state slot '+str(slot))
+            def after():
+                if not self.theme.get('resume_last_state',True):return
+                try:
+                    slot=self.core.resume_latest_state()
+                except Exception as e:
+                    self.core.reset();self.core.import_save();self.core.last_save=time.monotonic()
+                    self.msg('Could not resume save state; started ROM normally: '+str(e));return
+                if slot is not None:
+                    self.theme['state_slot']=slot
+                    try:save_config(ROOT,self.theme)
+                    except OSError:pass
+                    if self.sound:self.sound.clear()
+                    self.next_frame=time.monotonic()
+                    self.msg('Resumed '+self.rom.name+' | save state slot '+str(slot))
+            self.load(path,after=after)
         except Exception as e:self.msg('Startup resume unavailable: '+str(e))
     def update_now(self):
-        if self.update_busy:return
+        if self.update_busy or getattr(self,'job',None) is not None:return
+        if hasattr(self,'pending') and any(not f.done() for f,_ in self.pending):self.msg('Save or cloud sync is still running. Try Update again shortly.');return
         self.update_busy=True;was_paused=self.paused;self.paused=True
         checkpoint=None;installed=False
         try:
@@ -454,22 +532,24 @@ class App:
         if len(args)!=5:
             self.msg('Invalid update session. Open a ROM to continue.');return
         path,token,paused,fast,full=args
-        if not self.load(path):return
-        try:
-            self.core.resume_state(checkpoint=token)
-            try:self.core.update_checkpoint(token).unlink(missing_ok=True)
-            except OSError:pass
-            self.paused=paused=='1';self.fast=fast=='1'
-            if full=='1' and not self.full:self.toggle_full()
-            self.next_frame=time.monotonic();self.sync_audio()
-            self.msg('Update complete | resumed '+self.rom.name)
-        except Exception as e:
-            self.core.reset();self.core.import_save();self.core.last_save=time.monotonic()
-            self.msg('Update installed; session restore failed. Checkpoint retained: '+str(e))
+        def after():
+            try:
+                self.core.resume_state(checkpoint=token)
+                try:self.core.update_checkpoint(token).unlink(missing_ok=True)
+                except OSError:pass
+                self.paused=paused=='1';self.fast=fast=='1'
+                if full=='1' and not self.full:self.toggle_full()
+                self.next_frame=time.monotonic();self.sync_audio()
+                self.msg('Update complete | resumed '+self.rom.name)
+            except Exception as e:
+                self.core.reset();self.core.import_save();self.core.last_save=time.monotonic()
+                self.msg('Update installed; session restore failed. Checkpoint retained: '+str(e))
+        self.load(path,after=after)
     def toggle_full(self):
         self.full=not self.full
         self.screen=pg.display.set_mode((0,0),pg.FULLSCREEN) if self.full else pg.display.set_mode((self.theme['window_width'],self.theme['window_height']),pg.RESIZABLE)
     def action(self,name):
+        if self.job is not None and name in ('Open','Update','Save state','Load state','Reset','Pause','Speed'):self.msg('Operation in progress…');return
         try:
             if name=='Open':self.pick()
             elif name=='Update':self.update_now()
@@ -483,19 +563,18 @@ class App:
                 self.sync_audio()
             elif name=='Fullscreen':self.toggle_full()
             elif name=='Reload UI':self.read_theme();self.layout=self.theme['layout'];self.update_title();self.sync_audio();self.sound.set_volume(self.theme['volume']) if self.sound else None;self.msg('Theme and keyboard mapping reloaded')
-            elif name=='Save state' and self.core:
-                slot=self.theme['state_slot'];self.core.state(slot=slot)
-                cloud=self.sync_cloud_states(quiet=True,import_remote=False,slot=slot)
-                self.msg('State saved: slot '+str(slot)+(' | '+cloud if cloud else ''))
-            elif name=='Load state' and self.core:
-                cloud=self.sync_cloud_states(quiet=True)
-                self.core.state(True,slot=self.theme['state_slot']);self.msg('State loaded: slot '+str(self.theme['state_slot'])+(' | '+cloud if cloud else ''));self.sound.clear() if self.sound else None
+            elif name=='Save state' and self.core:self.save_state_async()
+            elif name=='Load state' and self.core:self.load_state_async()
             elif name=='Reset' and self.core:self.core.reset();self.msg('Console reset')
             elif name=='Speed' and self.core:
                 self.fast=not self.fast;self.sound.clear() if self.sound else None;self.next_frame=time.monotonic()
         except Exception as e:self.msg(e)
     def text(self,text,pos,font=None,color='text'):
-        self.screen.blit((font or self.font).render(str(text),True,self.theme[color]),pos)
+        font=font or self.font;key=(font,str(text),self.theme[color]);surface=self.text_cache.get(key)
+        if surface is None:
+            if len(self.text_cache)>=256:self.text_cache.clear()
+            surface=font.render(str(text),True,self.theme[color]);self.text_cache[key]=surface
+        self.screen.blit(surface,pos)
     def button_label(self,name):
         return {'Pause':'Resume' if self.paused else 'Pause','Speed':f'{self.multiplier():g}× speed','Update':'Updating…' if self.update_busy else 'Update'}.get(name,name)
     def button_width(self,name):
@@ -568,7 +647,12 @@ class App:
         pg.display.flip()
     def blit_scaled(self,s,r):
         if r.w<=0 or r.h<=0:return
-        fn=pg.transform.smoothscale if self.theme.get('screen_filter')=='linear' else pg.transform.scale;self.screen.blit(fn(s,r.size),r)
+        mode=self.theme.get('screen_filter');key=(s.get_abs_offset(),s.get_size(),r.size,mode)
+        scaled=self.scaled_cache.get(key)
+        if scaled is None:
+            if len(self.scaled_cache)>=8:self.scaled_cache.clear()
+            fn=pg.transform.smoothscale if mode=='linear' else pg.transform.scale;scaled=fn(s,r.size);self.scaled_cache[key]=scaled
+        self.screen.blit(scaled,r)
     def focus_on_launch(self):
         # One activation attempt after both SDL and the hidden Tk root exist.
         # Never keep the game topmost or steal focus again during gameplay.
@@ -620,7 +704,7 @@ class App:
         self.draw()
         self.focus_on_launch()
         while self.running:
-            self.tk.update()
+            self.tk.update();self.poll_jobs()
             for e in pg.event.get():
                 if not self.running:break
                 if e.type==pg.QUIT:self.running=False
@@ -641,7 +725,7 @@ class App:
                 now=time.monotonic();rate=(self.core.av.timing.fps or 59.898)*self.multiplier();period=1/rate
                 if now-self.next_frame>.15:self.next_frame=now
                 steps=0
-                while now>=self.next_frame and steps<12:
+                while time.monotonic()>=self.next_frame and steps<4 and (steps==0 or time.monotonic()-now<.008):
                     keys=pg.key.get_pressed();focused=pg.key.get_focused();self.core.buttons={v for k,values in self.keymap.items() if focused and keys[k] for v in values}
                     if focused:self.core.buttons.update(self.controller_input())
                     # libretro pointer coordinates span the whole stacked core framebuffer, not just the bottom screen.
@@ -654,13 +738,15 @@ class App:
                     self.core.step();steps+=1;self.next_frame+=period
                     if self.sound:self.sound.feed(self.core.audio)
                 if self.core.frame is not None and self.core.frame is not self.last_frame_obj:
-                    self.frame=pixels(self.core.frame);self.last_frame_obj=self.core.frame
+                    self.frame=pixels(self.core.frame);self.last_frame_obj=self.core.frame;self.scaled_cache.clear()
                 if len(self.core.messages)>self.last_message_count:self.msg(self.core.messages[-1]);self.last_message_count=len(self.core.messages)
                 if self.core.shutdown:self.paused=True;self.msg('Core requested shutdown')
             else:self.next_frame=time.monotonic()
             self.draw();self.clock.tick(120)
     def close(self):
         try:
+            self.disk.shutdown(wait=True);self.io.shutdown(wait=True)
+            if self.job is not None:self.poll_jobs()
             if self.core:self.core.close()
         finally:
             if self.sound:self.sound.clear()
