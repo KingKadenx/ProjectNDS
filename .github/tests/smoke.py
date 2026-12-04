@@ -395,16 +395,16 @@ ns_render={'pg':SimpleNamespace(transform=SimpleNamespace(
     scale=lambda s,z:resize('nearest',s,z),smoothscale=lambda s,z:resize('linear',s,z),
     rotate=lambda s,a:rotate('rotate',s,a),rotozoom=lambda s,a,z:rotate('rotozoom',s,a,z)))}
 exec(compile(ast.Module(body=render_helpers,type_ignores=[]),'render-test','exec'),ns_render)
-render=ns_render['render_game_surface'];source=FakeSurface((256,192))
-render(source,(768,576),'sharp')
+render=ns_render['render_game_surface'];test_surface=FakeSurface((256,192))
+render(test_surface,(768,576),'sharp')
 assert render_calls==[('nearest',(256,192),(768,576))]
-render_calls.clear();render(source,(900,675),'sharp')
+render_calls.clear();render(test_surface,(900,675),'sharp')
 assert render_calls==[('nearest',(256,192),(768,576)),('linear',(768,576),(900,675))]
-render_calls.clear();render(source,(128,96),'sharp')
+render_calls.clear();render(test_surface,(128,96),'sharp')
 assert render_calls==[('linear',(256,192),(128,96))]
-render_calls.clear();render(source,(900,675),'nearest',90)
+render_calls.clear();render(test_surface,(900,675),'nearest',90)
 assert render_calls==[('nearest',(256,192),(900,675)),('rotate',90)]
-render_calls.clear();render(source,(900,675),'linear',27)
+render_calls.clear();render(test_surface,(900,675),'linear',27)
 assert render_calls==[('linear',(256,192),(900,675)),('rotozoom',27)]
 with tempfile.TemporaryDirectory() as d:
     path=Path(d);(path/'theme.json').write_text('{"screen_filter":"nearest"}')
