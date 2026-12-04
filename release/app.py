@@ -264,9 +264,14 @@ class App:
                 self.theme['window_height']=min(round(800*factor),dh-120)
             self.theme['hidpi_initialized']=True
             save_config(ROOT,self.theme)
-        self.screen=pg.display.set_mode((self.theme['window_width'],self.theme['window_height']),pg.RESIZABLE)
+        self.full=self.theme.get('start_fullscreen',False);self.window_save_due=None
+        try:self.screen=pg.display.set_mode((0,0),pg.FULLSCREEN) if self.full else pg.display.set_mode((self.theme['window_width'],self.theme['window_height']),pg.RESIZABLE)
+        except pg.error:
+            self.full=False;self.theme['start_fullscreen']=False
+            self.screen=pg.display.set_mode((min(900,dw),min(800,dh)),pg.RESIZABLE)
+        self.remember_window_size(flush=True)
         self.ui_factor=0;self.refresh_ui()
-        self.core=None;self.sound=None;self.rom=None;self.paused=False;self.fast=False;self.running=True;self.full=False;self.layout=self.theme['layout'];self.frame=None;self.rects=[];self.touch_rect=None;self.next_frame=0.;self.notice='Open an .nds ROM to begin';self.notice_until=0;self.last_frame_obj=None;self.last_message_count=0
+        self.core=None;self.sound=None;self.rom=None;self.paused=False;self.fast=False;self.running=True;self.layout=self.theme['layout'];self.frame=None;self.rects=[];self.touch_rect=None;self.next_frame=0.;self.notice='Open an .nds ROM to begin';self.notice_until=0;self.last_frame_obj=None;self.last_message_count=0
         self.clock=pg.time.Clock()
         self.tk=tk.Tk();self.tk.withdraw();self.tk.attributes('-topmost',True)
         self.update_busy=False;self.restart_args=None;self.restoring=False;self.speed_popup=False;self.speed_drag=False;self.speed_edit=None;self.speed_mouse_block=False
@@ -441,12 +446,14 @@ class App:
     def msg(self,s):self.notice=str(s);self.notice_until=time.monotonic()+7;print(s,flush=True)
     def pick(self):
         if self.job is not None:self.msg('Please let the current operation finish.');return
-        self.paused=True
+        was_paused=self.paused;was_full=self.full;self.paused=True
         if self.sound:self.sound.clear()
-        if self.full:self.toggle_full()
-        p=filedialog.askopenfilename(parent=self.tk,title='Open Nintendo DS ROM',filetypes=[('Nintendo DS ROM','*.nds'),('All files','*.*')])
+        if was_full:self.set_fullscreen(False,persist=False)
+        try:p=filedialog.askopenfilename(parent=self.tk,title='Open Nintendo DS ROM',filetypes=[('Nintendo DS ROM','*.nds'),('All files','*.*')])
+        finally:
+            self.paused=was_paused
+            if was_full:self.set_fullscreen(True,persist=False)
         if p:self.load(p)
-        elif self.core:self.paused=False
     def submit_job(self,work,done,label,executor=None):
         if self.job is not None:return False
         self.job=((executor or self.io).submit(work),done)
@@ -612,6 +619,7 @@ class App:
             if available is None:
                 self.msg('Already up to date ('+(ROOT/'VERSION').read_text().strip()+').');return
             self.msg('Installing v'+available[0]+'…');self.draw();pg.event.pump()
+            self.remember_window_size(flush=True)
             args=['--after-update']
             if self.core and self.rom:
                 import uuid
@@ -652,14 +660,36 @@ class App:
             def finish(ok,result):
                 if not ok:self.msg('Update installed; session restore failed. Checkpoint retained: '+result);return
                 self.paused=paused=='1';self.fast=fast=='1'
-                if full=='1' and not self.full:self.toggle_full()
+                if (full=='1')!=self.full:self.set_fullscreen(full=='1')
                 self.next_frame=time.monotonic();self.sync_audio()
                 self.msg('Update complete | resumed '+self.rom.name)
             self.begin_state_restore(restore,finish,'Restoring update session…',self.disk)
         self.load(path,after=after)
-    def toggle_full(self):
-        self.full=not self.full
-        self.screen=pg.display.set_mode((0,0),pg.FULLSCREEN) if self.full else pg.display.set_mode((self.theme['window_width'],self.theme['window_height']),pg.RESIZABLE)
+    def remember_window_size(self,flush=False):
+        # Only windowed sizes are persisted; fullscreen resolution must never
+        # replace the dimensions used to return to windowed mode.
+        if not self.full:
+            w,h=pg.display.get_window_size()
+            if w>1 and h>1 and (w,h)!=(self.theme['window_width'],self.theme['window_height']):
+                self.theme['window_width']=w;self.theme['window_height']=h
+                self.window_save_due=time.monotonic()+.35
+                if getattr(self,'settings',None):
+                    for key in ('window_width','window_height'):
+                        for refresh in self.settings.value_refresh.get(key,()):refresh()
+        if flush or self.window_save_due is not None and time.monotonic()>=self.window_save_due:
+            try:save_config(ROOT,self.theme);self.window_save_due=None
+            except OSError:self.window_save_due=time.monotonic()+2
+    def set_fullscreen(self,enabled,persist=True):
+        enabled=bool(enabled)
+        if enabled!=self.full:
+            if enabled and persist:self.remember_window_size(flush=True)
+            size=(0,0) if enabled else (self.theme['window_width'],self.theme['window_height'])
+            self.screen=pg.display.set_mode(size,pg.FULLSCREEN if enabled else pg.RESIZABLE)
+            self.full=enabled
+        if persist:
+            self.theme['start_fullscreen']=self.full
+            self.remember_window_size(flush=True)
+    def toggle_full(self):self.set_fullscreen(not self.full)
     def action(self,name):
         if self.job is not None and name in ('Open','Update','Save state','Load state','Reset','Pause','Speed'):self.msg('Operation in progress…');return
         try:
@@ -904,6 +934,7 @@ class App:
                 if not self.running:break
                 if e.type==pg.QUIT:self.running=False
                 elif self.speed_event(e):continue
+                elif e.type in (pg.VIDEORESIZE,pg.WINDOWRESIZED,pg.WINDOWSIZECHANGED):self.remember_window_size()
                 elif e.type==pg.DROPFILE:self.load(e.file)
                 elif e.type==pg.KEYDOWN:
                     self.dispatch_hotkeys(e.key,e.mod)
@@ -921,6 +952,7 @@ class App:
                             elif name=='Speed':self.speed_popup=True;self.speed_edit=None;self.speed_drag=False
                             break
             if not self.running:break
+            if self.window_save_due is not None and time.monotonic()>=self.window_save_due:self.remember_window_size()
             if self.settings:self.settings.poll_pad_record()
             self.sync_audio()
             if self.core and not self.paused and not self.restoring and not (self.theme['pause_unfocused'] and not pg.key.get_focused()):
@@ -953,6 +985,7 @@ class App:
             self.clock.tick(0 if self.core and not self.paused and not self.restoring and self.multiplier()>4 and time.monotonic()>=self.next_frame else 240)
     def close(self):
         try:
+            self.remember_window_size(flush=True)
             self.disk.shutdown(wait=True);self.io.shutdown(wait=True)
             if self.job is not None:
                 future,done=self.job;self.job=None
