@@ -84,5 +84,9 @@ jobs:
             echo "Release already exists; increment release/VERSION to publish a new version."
             exit 1
           fi
-          gh release create "$TAG" --target "$GITHUB_SHA" --title "ProjectNDS $TAG" --notes "ProjectNDS application update. Close the emulator before running the updater." --latest --draft release/manifest.json release/app.py release/core.py release/settings.py release/setup_core.py release/requirements.txt release/START_WINDOWS.bat release/README.md release/TESTING.md release/LICENSE release/UPDATE_0.2.md release/VERSION
+          DISPLAY_TAG="$TAG"
+          if [[ "$TAG" =~ ^v[1-9][0-9]*\.[0-9]+\.0$ ]]; then
+            DISPLAY_TAG="${TAG%.0}"
+          fi
+          gh release create "$TAG" --target "$GITHUB_SHA" --title "ProjectNDS $DISPLAY_TAG" --notes "ProjectNDS application update. Close the emulator before running the updater." --latest --draft release/manifest.json release/app.py release/core.py release/settings.py release/setup_core.py release/requirements.txt release/START_WINDOWS.bat release/README.md release/TESTING.md release/LICENSE release/UPDATE_0.2.md release/VERSION
           gh release edit "$TAG" --draft=false --latest
