@@ -10,7 +10,7 @@ DEFAULTS={
  'volume':.7,'muted':False,'mute_unfocused':True,'pause_unfocused':False,
  'speed':1.,'fast_speed':2.,'audio_fast':True,'audio_fast_migrated':False,'screen_gap':8,'screen_filter':'nearest',
  'layout':'vertical','swap_screens':False,'integer_scale':False,'show_status':True,'ui_scale':'Auto','hidpi_initialized':False,'auto_update':True,'reopen_last_rom':True,'resume_last_state':True,'last_rom':'','cloud_enabled':False,'cloud_folder':'',
- 'window_width':900,'window_height':800,'state_slot':1,'gamepad':True,
+ 'window_width':900,'window_height':800,'start_fullscreen':False,'state_slot':1,'gamepad':True,
  'pad_buttons':{'A':0,'B':1,'X':2,'Y':3,'L':4,'R':5,'Select':6,'Start':7},
  'hotkeys':{'Open':'f1','Pause':'tab','Save state':'f5','Load state':'f8','Fullscreen':'f11','Reload UI':'f12','Layout':'f6','Speed':'f7','Settings':'f2'},
  'keys':{'A':'x','B':'z','X':'s','Y':'a','L':'q','R':'w','Start':'return','Select':'backspace','Up':'up','Down':'down','Left':'left','Right':'right'},
@@ -38,6 +38,10 @@ def read_config(root):
         else:cfg[k]=v
     if not cfg.get('audio_fast_migrated'):
         cfg['audio_fast']=True;cfg['audio_fast_migrated']=True
+    cfg['start_fullscreen']=cfg.get('start_fullscreen') is True
+    for key in ('window_width','window_height'):
+        try:cfg[key]=max(1,min(16384,int(cfg[key])))
+        except (ValueError,TypeError,OverflowError):cfg[key]=DEFAULTS[key]
     cfg['speed']=1.
     try:cfg['fast_speed']=round(max(1.,min(50.,float(cfg['fast_speed']))),1)
     except (TypeError,ValueError):cfg['fast_speed']=2.
