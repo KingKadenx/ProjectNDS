@@ -2,14 +2,14 @@
 import copy,json,os
 from pathlib import Path
 import tkinter as tk
-from tkinter import ttk, colorchooser, messagebox
+from tkinter import ttk, colorchooser, messagebox, filedialog
 import pygame as pg
 from core import normalize_cheat
 
 DEFAULTS={
  'volume':.7,'muted':False,'mute_unfocused':True,'pause_unfocused':False,
  'speed':1.,'fast_speed':2.,'audio_fast':False,'screen_gap':8,'screen_filter':'nearest',
- 'layout':'vertical','swap_screens':False,'integer_scale':False,'show_status':True,'ui_scale':'Auto','hidpi_initialized':False,'auto_update':True,'reopen_last_rom':True,'resume_last_state':True,'last_rom':'',
+ 'layout':'vertical','swap_screens':False,'integer_scale':False,'show_status':True,'ui_scale':'Auto','hidpi_initialized':False,'auto_update':True,'reopen_last_rom':True,'resume_last_state':True,'last_rom':'','cloud_enabled':False,'cloud_folder':'',
  'window_width':900,'window_height':800,'state_slot':1,'gamepad':True,
  'pad_buttons':{'A':0,'B':1,'X':2,'Y':3,'L':4,'R':5,'Select':6,'Start':7},
  'hotkeys':{'Open':'f1','Pause':'tab','Save state':'f5','Load state':'f8','Fullscreen':'f11','Reload UI':'f12','Layout':'f6','Speed':'f7','Settings':'f2'},
@@ -20,7 +20,7 @@ SECTION_DEFAULTS={
     'Audio':('volume','muted','mute_unfocused','audio_fast'),
     'Controls':('keys','hotkeys','pad_buttons','gamepad'),
     'Display':('layout','swap_screens','screen_gap','screen_filter','integer_scale','show_status','ui_scale','window_width','window_height'),
-    'Emulation':('speed','fast_speed','pause_unfocused','state_slot','auto_update','reopen_last_rom','resume_last_state'),
+    'Emulation':('speed','fast_speed','pause_unfocused','state_slot','auto_update','reopen_last_rom','resume_last_state','cloud_enabled','cloud_folder'),
     'Appearance':('title','subtitle','background','panel','accent','text','muted_color'),
     'Core options':('core_options',),
 }
@@ -464,12 +464,38 @@ class Settings:
         self.check(f,'Reopen last ROM on launch','reopen_last_rom');self.check(f,'Load most recent save state','resume_last_state')
         f=self.section('Emulation','Automatic updates','Check the official project repository at startup. Offline launches still work.')
         self.check(f,'Update automatically on launch','auto_update')
+        f=self.section('Emulation','Cloud saves · Google Drive','Use Google Drive for desktop and choose its My Drive folder. Save states are copied to a dedicated Project NDS Cloud Saves folder; local copies are retained.')
+        self.check(f,'Enable cloud save states','cloud_enabled')
+        cloud_path=tk.StringVar(value=self.app.theme['cloud_folder'] or 'No folder selected');self.vars.append(cloud_path)
+        self.track('cloud_folder',lambda:cloud_path.set(self.app.theme['cloud_folder'] or 'No folder selected'))
+        ttk.Label(f,textvariable=cloud_path,style='CardMuted.TLabel',wraplength=self.px(500)).grid(row=f.grid_size()[1],column=0,columnspan=2,sticky='w',pady=self.px(7))
+        actions=ttk.Frame(f,style='Card.TFrame');actions.grid(row=f.grid_size()[1],column=0,columnspan=2,sticky='ew')
+        ttk.Button(actions,text='Choose Drive folder',command=self.choose_cloud_folder).pack(side='left',padx=(0,self.px(8)))
+        ttk.Button(actions,text='Sync now',command=self.sync_cloud_now).pack(side='left')
         f=self.section('Appearance','Application identity')
         for key in ('title','subtitle'):self.entry(f,key.capitalize(),key)
         f=self.section('Appearance','Game window palette','Select a custom hexadecimal color.')
         for key in ('background','panel','accent','text','muted_color'):
             b=ttk.Button(f,text=self.app.theme[key]);b.configure(command=lambda k=key,w=b:self.pick_color(k,w));self.track(key,lambda k=key,w=b:w.configure(text=self.app.theme[k]));self.row(f,key.replace('_',' ').title(),b)
         self.core_tab();self.cheat_tab()
+    def choose_cloud_folder(self):
+        parent=filedialog.askdirectory(parent=self.win,title='Choose Google Drive / My Drive (or existing Project NDS Cloud Saves folder)',mustexist=True)
+        if not parent:return
+        try:
+            folder=Path(parent).resolve()
+            if folder.name!='Project NDS Cloud Saves':folder=folder/'Project NDS Cloud Saves'
+            folder.mkdir(exist_ok=True)
+            if not self.changed('cloud_folder',str(folder)):return
+            if not self.changed('cloud_enabled',True):return
+            for key in ('cloud_folder','cloud_enabled'):
+                for refresh in self.value_refresh.get(key,()):refresh()
+            self.sync_cloud_now()
+        except OSError as exc:self.note.set('Could not configure cloud folder: '+str(exc))
+    def sync_cloud_now(self):
+        if not self.app.theme.get('cloud_enabled'):self.note.set('Enable cloud saves first.');return
+        if not self.app.core:self.note.set('Cloud folder configured. Open a ROM to sync its save states.');return
+        result=self.app.sync_cloud_states()
+        self.note.set(result or 'No cloud sync performed.')
     def dialog(self,title,description):
         win=tk.Toplevel(self.win);win.withdraw();win.title(title);win.configure(bg=self.P['bg']);win.transient(self.win);win.resizable(False,False)
         f=ttk.Frame(win,padding=self.px(18));f.pack(fill='both',expand=True)
