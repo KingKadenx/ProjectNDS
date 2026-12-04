@@ -759,7 +759,7 @@ class App:
             available=_find_update(ROOT)
             if available is None:
                 self.msg('Already up to date ('+display_version((ROOT/'VERSION').read_text().strip())+').');return
-            self.msg('Installing v'+available[0]+'…');self.draw();pg.event.pump()
+            self.msg('Installing v'+display_version(available[0])+'…');self.draw();pg.event.pump()
             self.remember_window_size(flush=True)
             args=['--after-update']
             if self.core and self.rom:
@@ -774,7 +774,7 @@ class App:
             installed=True
             self.restart_args=args
             self.running=False
-            self.msg('Updated to v'+available[0]+'; restarting…');self.draw()
+            self.msg('Updated to v'+display_version(available[0])+'; restarting…');self.draw()
         except Exception as exc:
             self.msg('Update failed: '+str(exc))
         finally:
