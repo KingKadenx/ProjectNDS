@@ -105,7 +105,7 @@ def pad_labels(name,mapping,count):
         'back':'Create/Share' if ps else 'Back/View','start':'Options' if ps else 'Start/Menu','guide':'PS' if ps else 'Guide',
         'leftshoulder':'L1' if ps else 'LB','rightshoulder':'R1' if ps else 'RB','lefttrigger':'L2' if ps else 'LT','righttrigger':'R2' if ps else 'RT',
         'leftstick':'L3','rightstick':'R3','dpup':'D-pad Up','dpdown':'D-pad Down','dpleft':'D-pad Left','dpright':'D-pad Right',
-        'touchpad':'Touchpad','misc1':'Mute/Extra'}
+        'touchpad':'Touchpad Click','misc1':'Mute/Extra'}
     labels={i:'Button '+str(i) for i in range(count)}
     for semantic,raw in mapping.items():
         if semantic not in titles or not isinstance(raw,str):continue
@@ -119,6 +119,28 @@ def pad_labels(name,mapping,count):
             sign='-' if raw.startswith('-') or raw.endswith('~') else '+'
             labels[axis+sign]=titles[semantic]
     return labels
+
+TOUCHPAD_BINDINGS={'touchpad-left':'Touchpad Left','touchpad-right':'Touchpad Right'}
+
+class PadContacts:
+    """Latch each finger to its initial half until lifted; retain quick taps."""
+    def __init__(self):
+        self.fingers={};self.pulses={}
+    def event(self,device,pad,finger,x,kind,now):
+        key=(device,pad,finger)
+        if kind=='up':
+            self.fingers.pop(key,None);return
+        if key in self.fingers:return
+        if kind!='down' or not 0<=x<=1:return
+        side='touchpad-left' if x<.5 else 'touchpad-right'
+        self.fingers[key]=side
+        self.pulses[(device,side)]=now+.10
+    def active(self,device,now):
+        self.pulses={key:until for key,until in self.pulses.items() if until>now}
+        return {side for (d,p,f),side in self.fingers.items() if d==device}|{side for d,side in self.pulses if d==device}
+    def clear(self,device=None):
+        self.fingers={key:side for key,side in self.fingers.items() if device is not None and key[0]!=device}
+        self.pulses={key:until for key,until in self.pulses.items() if device is not None and key[0]!=device}
 
 def pad_semantic_binding(raw):
     import re
@@ -633,7 +655,7 @@ class Settings:
         for name,value in self.app.theme['slot_keys'].items():self.binding(slots,'slot_keys',name,value,slots.grid_size()[1],0)
         self.refresh_binding_conflicts()
         ttk.Label(self.tabs['Controls'],text='Matching outlines indicate shared keys. All assigned actions run.',style='Muted.TLabel',wraplength=self.px(680)).pack(anchor='w',pady=(0,self.px(12)))
-        f=self.card(pad_column,'Controller mappings','Select a physical button or click Record and press it.')
+        f=self.card(pad_column,'Controller mappings','Choose a button or touchpad half, or use Record. A light touch on either half is a separate input from a physical click.')
         self.pad_device_var=tk.StringVar(value='No controller connected')
         self.pad_device_box=ttk.Combobox(f,textvariable=self.pad_device_var,state='readonly',width=18)
         self.pad_device_box.grid(row=f.grid_size()[1],column=0,columnspan=2,sticky='ew',pady=self.px(5))
@@ -658,7 +680,7 @@ class Settings:
         self.cancel_pad_record();self.pad_device=self.pad_device_options.get(self.pad_device_var.get());self.refresh_pad_labels()
     def refresh_pad_labels(self):
         info=getattr(self.app,'pad_info',{}).get(self.pad_device,{})
-        labels={-1:'Disabled',**info.get('labels',{}),'auto-r3':'R3 (automatic)'}
+        labels={-1:'Disabled',**info.get('labels',{}),'auto-r3':'R3 (automatic)',**TOUCHPAD_BINDINGS}
         # Preserve existing raw assignments even if the controller is unplugged.
         for value in self.app.theme['pad_buttons'].values():
             if value not in labels:labels[value]='Button '+str(value) if isinstance(value,int) else str(value)
@@ -694,8 +716,9 @@ class Settings:
         if time.monotonic()>deadline:self.cancel_pad_record();self.note.set('Controller recording timed out.');return
         current=self.app.pad_active(device);pressed=current-previous
         if not pressed:self.pad_capture=(name,device,current,deadline);return
-        # Prefer physical buttons over simultaneous axis/hat reports.
-        value=sorted(pressed,key=lambda v:(not isinstance(v,int),str(v)))[0]
+        # A physical click can arrive with a contact event. Prefer the half
+        # so touching a side during Record never accidentally binds all clicks.
+        value=sorted(pressed,key=lambda v:(v not in TOUCHPAD_BINDINGS,not isinstance(v,int),str(v)))[0]
         self.pad_capture=None
         try:self.app.apply_binding('pad_buttons',name,value);self.note.set('Controller binding saved: '+name)
         except Exception as e:self.note.set(str(e))
