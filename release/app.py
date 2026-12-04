@@ -377,7 +377,7 @@ class App:
         if not self.full:restore_window_position(self.theme.get('window_position'),align_top=True)
         self.remember_window_size(flush=True)
         self.ui_factor=0;self.refresh_ui()
-        self.core=None;self.sound=None;self.rom=None;self.paused=False;self.fast=False;self.running=True;self.layout=self.theme['layout'];self.frame=None;self.rects=[];self.touch_rect=None;self.next_frame=0.;self.notice='Open an .nds ROM to begin';self.notice_until=0;self.last_frame_obj=None;self.last_message_count=0
+        self.core=None;self.sound=None;self.rom=None;self.paused=False;self.fast=False;self.running=True;self.layout=self.theme['layout'];self.frame=None;self.rects=[];self.touch_rect=None;self.next_frame=0.;self.notice='Open an .nds ROM to begin';self.notice_until=0;self.state_notice='';self.state_notice_until=0.;self.state_notice_font=None;self.game_notice_rect=None;self.last_frame_obj=None;self.last_message_count=0
         self.clock=pg.time.Clock()
         self.tk=tk.Tk();self.tk.withdraw();self.tk.attributes('-topmost',True)
         self.update_busy=False;self.restart_args=None;self.restoring=False;self.speed_popup=False;self.speed_drag=False;self.speed_edit=None;self.speed_mouse_block=False
@@ -553,7 +553,35 @@ class App:
             except pg.error:pass
         return buttons
     def update_title(self):pg.display.set_caption(self.theme['title'])
-    def msg(self,s):self.notice=str(s);self.notice_until=time.monotonic()+7;print(s,flush=True)
+    def msg(self,s):
+        message=str(s);print(message,flush=True)
+        # Only confirmed state operations get the in-game toast. Progress,
+        # errors and cloud status continue to use the normal status line.
+        if message.startswith(('State saved: slot ','State loaded: slot ')):
+            self.state_notice=message.split(' | ',1)[0]
+            self.state_notice_until=time.monotonic()+2.
+            self.notice_until=0.
+            return
+        self.notice=message;self.notice_until=time.monotonic()+7.
+    def draw_state_notice(self,rect):
+        if not self.state_notice or time.monotonic()>=self.state_notice_until or rect is None or rect.w<20 or rect.h<15:return
+        # Size relative to the actual displayed game screen, not the desktop.
+        size=max(9,round(min(rect.w,rect.h*4/3)*.026))
+        if self.state_notice_font is None or self.state_notice_font[0]!=size:
+            self.state_notice_font=(size,pg.font.SysFont('Segoe UI',size))
+        font=self.state_notice_font[1];margin=max(2,round(size*.55))
+        text=font.render(self.state_notice,True,'#FFFFFF')
+        shadow=font.render(self.state_notice,True,'#151515')
+        # Keep small screens readable without overflowing their edges.
+        available=max(1,rect.w-2*margin)
+        if text.get_width()>available:
+            h=max(1,round(text.get_height()*available/text.get_width()))
+            text=pg.transform.smoothscale(text,(available,h));shadow=pg.transform.smoothscale(shadow,(available,h))
+        previous=self.screen.get_clip();self.screen.set_clip(previous.clip(rect))
+        try:
+            x,y=rect.left+margin,rect.top+margin
+            self.screen.blit(shadow,(x+1,y+1));self.screen.blit(text,(x,y))
+        finally:self.screen.set_clip(previous)
     def pick(self):
         if self.job is not None:self.msg('Please let the current operation finish.');return
         was_paused=self.paused;was_full=self.full;self.paused=True
@@ -597,7 +625,7 @@ class App:
             if not path.is_file():raise ValueError('ROM file not found')
             if self.core:self.core.close();self.core=None
             if self.sound:self.sound.clear();self.sound=None
-            self.frame=None;self.last_frame_obj=None;self.last_message_count=0
+            self.frame=None;self.last_frame_obj=None;self.last_message_count=0;self.state_notice='';self.state_notice_until=0.
             self.scaled_cache.clear();self.rom=None;self.paused=True
             if self.settings:self.settings.core_tab();self.settings.cheat_tab()
             ext='.dll' if sys.platform=='win32' else '.so'
@@ -859,7 +887,7 @@ class App:
         self.text(label,(x+p(11),y+(r.h-self.small.get_height())//2),self.small);self.rects.append((r,name));return w
     def draw(self):
         self.refresh_ui();p=self.px
-        W,H=self.screen.get_size();self.screen.fill(self.theme['background']);self.rects=[];self.touch_rect=None;self.preset_rects={};self.custom_geometry=[]
+        W,H=self.screen.get_size();self.screen.fill(self.theme['background']);self.rects=[];self.touch_rect=None;self.preset_rects={};self.custom_geometry=[];self.game_notice_rect=None
         self.text(self.theme['title'],(p(18),p(12)),self.large);self.text(self.theme['subtitle'],(p(18),p(44)),self.small,'muted_color')
         y=p(70)
         for index,(row,total) in enumerate(self.toolbar_rows(W)):
@@ -896,7 +924,7 @@ class App:
             else:
                 scale=min(area.w/sw,area.h/sh)
                 if self.theme['integer_scale'] and scale>=1:scale=int(scale)
-                r=pg.Rect(0,0,max(1,int(sw*scale)),max(1,int(sh*scale)));r.center=area.center;self.blit_scaled(src,r);self.touch_rect=None
+                r=pg.Rect(0,0,max(1,int(sw*scale)),max(1,int(sh*scale)));r.center=area.center;self.blit_scaled(src,r);self.touch_rect=None;self.game_notice_rect=r.copy()
         else:
             ww=max(1,min(area.w,int(area.h*.65)));hh=max(1,min(int(ww*.75),(area.h-gap)//2));ww=max(1,int(hh*4/3))
             for i,label in enumerate(('TOP DISPLAY','TOUCH DISPLAY')):
@@ -907,7 +935,10 @@ class App:
             if self.small.size(status)[0]>limit:
                 while status and self.small.size(status+'…')[0]>limit:status=status[:-1]
                 status+='…'
-            self.text(status,(p(18),H-p(40)),self.small);self.text('Settings: '+self.theme['hotkeys']['Settings'].upper()+'   |   Changes saved automatically',(p(18),H-p(21)),self.small,'muted_color')
+            self.text(status,(p(18),H-p(32)),self.small)
+        if not self.layout_edit:
+            rect=self.game_notice_rect if self.game_notice_rect is not None else self.preset_rects.get(0,self.preset_rects.get(1))
+            self.draw_state_notice(rect)
         if self.layout_edit:self.draw_layout_editor()
         if self.speed_popup:self.draw_speed_popup()
         pg.display.flip()
@@ -967,7 +998,9 @@ class App:
                 else:
                     rendered=pg.Surface(size);rendered.fill(self.theme['panel'])
                     if angle%360:rendered=render_game_surface(rendered,size,'sharp',angle)
-                self.screen.blit(rendered,rendered.get_rect(center=(round(cx),round(cy))))
+                rect=rendered.get_rect(center=(round(cx),round(cy)))
+                self.screen.blit(rendered,rect)
+                if i==0:self.game_notice_rect=rect.clip(area)
         finally:self.screen.set_clip(old_clip)
     def layout_handles(self,geometry):
         cx,cy,w,h,a=geometry
