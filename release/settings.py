@@ -94,12 +94,20 @@ def pad_pressed(joy,binding):
         return bool(mask&int(m[2]))
     return False
 
+# Logarithmic speed scale: 1–10x occupies about 59% of the track.
+def speed_fraction(value):
+    import math
+    return math.log(max(1.,min(50.,float(value))))/math.log(50.)
+
+def speed_from_fraction(fraction):
+    return round(50.**max(0.,min(1.,fraction)),1)
+
 class RoundedSlider(tk.Canvas):
     """DPI-aware slider with a filled capsule track and circular thumb."""
-    def __init__(self,parent,variable,lo,hi,step,command,px,palette):
+    def __init__(self,parent,variable,lo,hi,step,command,px,palette,log_speed=False):
         super().__init__(parent,bg=palette['card'],height=px(32),width=px(100),highlightthickness=0,borderwidth=0,takefocus=True,cursor='hand2')
         self.variable=variable;self.lo=lo;self.hi=hi;self.step=step;self.command=command;self.px=px;self.palette=palette
-        self.hover=False;self.dragging=False
+        self.hover=False;self.dragging=False;self.log_speed=log_speed
         self.trace=variable.trace_add('write',self.redraw)
         self.bind('<Configure>',self.redraw)
         self.bind('<Enter>',lambda e:self.set_hover(True))
@@ -128,7 +136,7 @@ class RoundedSlider(tk.Canvas):
         if not self.winfo_exists():return
         self.delete('all')
         left,right=self.bounds();y=self.winfo_height()/2;r=self.px(5)
-        fraction=max(0.,min(1.,(self.variable.get()-self.lo)/(self.hi-self.lo)))
+        fraction=speed_fraction(self.variable.get()) if self.log_speed else max(0.,min(1.,(self.variable.get()-self.lo)/(self.hi-self.lo)))
         x=left+(right-left)*fraction
         self.capsule(left-r,right+r,y,r,self.palette['border'])
         if fraction>0:self.capsule(left-r,x+r,y,r,self.palette['accent'])
@@ -141,7 +149,8 @@ class RoundedSlider(tk.Canvas):
         self.command(max(self.lo,min(self.hi,value)));self.redraw();return 'break'
     def at(self,x):
         left,right=self.bounds()
-        return self.lo+(self.hi-self.lo)*max(0.,min(1.,(x-left)/(right-left)))
+        fraction=max(0.,min(1.,(x-left)/(right-left)))
+        return speed_from_fraction(fraction) if self.log_speed else self.lo+(self.hi-self.lo)*fraction
     def press(self,event):
         self.focus_set();self.dragging=True;return self.choose(self.at(event.x))
     def move(self,event):
@@ -268,11 +277,11 @@ class Settings:
         for title in self.PAGES:
             outer=ttk.Frame(self.page_host);self.pages[title]=outer
             canvas=tk.Canvas(outer,bg=self.P['bg'],highlightthickness=0,yscrollincrement=self.px(18))
-            scroll=ttk.Scrollbar(outer,orient='vertical',command=canvas.yview);canvas.configure(yscrollcommand=scroll.set)
+            scroll=ttk.Scrollbar(outer,orient='vertical',command=lambda *args,c=canvas:self.scroll_view(c,*args));canvas.configure(yscrollcommand=scroll.set)
             scroll.pack(side='right',fill='y');canvas.pack(side='left',fill='both',expand=True)
             inner=ttk.Frame(canvas,padding=(0,0,self.px(10),0));wid=canvas.create_window((0,0),window=inner,anchor='nw')
-            inner.bind('<Configure>',lambda e,c=canvas:c.configure(scrollregion=c.bbox('all')))
-            canvas.bind('<Configure>',lambda e,c=canvas,w=wid:c.itemconfigure(w,width=e.width))
+            inner.bind('<Configure>',lambda e,c=canvas:self.update_scroll_region(c))
+            canvas.bind('<Configure>',lambda e,c=canvas,w=wid:self.resize_scroll_content(c,w,e.width))
             inner.columnconfigure(0,weight=1);self.tabs[title]=inner;self.canvases[title]=canvas
         # Build only the small first page. Expensive controls/core options are
         # constructed when selected, not while opening the settings window.
@@ -387,6 +396,17 @@ class Settings:
         tags=widget.bindtags()
         if self.wheel_tag not in tags:widget.bindtags((self.wheel_tag,)+tags)
         for child in widget.winfo_children():self.install_wheel_bindings(child)
+    def update_scroll_region(self,canvas):
+        bounds=canvas.bbox('all')
+        if bounds and tuple(map(int,canvas.cget('scrollregion').split() or (0,0,0,0)))!=bounds:
+            canvas.configure(scrollregion=bounds)
+    def resize_scroll_content(self,canvas,item,width):
+        if int(float(canvas.itemcget(item,'width')))!=width:canvas.itemconfigure(item,width=width)
+    def scroll_view(self,canvas,*args):
+        # Let Tk finish moving/redrawing the embedded native controls before
+        # the SDL loop resumes. Avoid recursive update() / event processing.
+        canvas.yview(*args)
+        canvas.update_idletasks()
     def scroll_content(self,event):
         # Windows Tk can send wheel events to the focused widget rather than the hover target.
         try:widget=self.win.winfo_containing(event.x_root,event.y_root) or event.widget
@@ -408,7 +428,7 @@ class Settings:
             else:
                 self.wheel_remainder+=delta
                 ticks=int(self.wheel_remainder/120);self.wheel_remainder-=ticks*120;units=-3*ticks
-        if units:canvas.yview_scroll(units,'units')
+        if units:self.scroll_view(canvas,'scroll',units,'units')
         return 'break'
     def close(self):
         self.cancel_pad_record()
@@ -454,7 +474,7 @@ class Settings:
         def update(x):
             value=max(lo,min(hi,round(round(float(x)/step)*step,4)))
             apply(int(value) if step>=1 else value)
-        slider=RoundedSlider(box,v,lo,hi,step,update,self.px,self.P)
+        slider=RoundedSlider(box,v,lo,hi,step,update,self.px,self.P,log_speed=key=='fast_speed')
         slider.pack(side='left',fill='x',expand=True)
         def begin(event=None):
             nonlocal editing
@@ -784,15 +804,32 @@ class Settings:
     def core_tab(self):
         if 'Core options' not in self.built_pages:return
         parent=self.tabs['Core options'];[w.destroy() for w in parent.winfo_children()]
+        self.core_vars=[]
         f=self.section('Core options','Core configuration','Some options require a ROM reload. Renderer and layout options controlled by the frontend are locked.')
-        ttk.Button(f,text='Refresh options',command=self.core_tab).grid(row=2,columnspan=2,sticky='w',pady=self.px(6))
         if not self.app.core:
-            ttk.Label(f,text='Open a ROM first.',style='CardMuted.TLabel').grid(row=3,columnspan=2,sticky='w');self.install_wheel_bindings(parent);return
-        for k,d in sorted(self.app.core.option_defs.items(),key=lambda x:(x[1].get('category',''),x[1]['label'])):
-            lock=core_locked(k,d);v=tk.StringVar(value=self.app.core.options[k].decode());self.vars.append(v);w=ttk.Combobox(f,textvariable=v,values=d['values'],state='disabled' if lock else 'readonly');w.bind('<<ComboboxSelected>>',lambda e,key=k,var=v:self.change_core(key,var));self.row(f,d['label'],w)
+            self.core_page=0
+            ttk.Label(f,text='Open a ROM first.',style='CardMuted.TLabel').grid(row=2,columnspan=2,sticky='w');self.install_wheel_bindings(parent);return
+        # Tk on Windows can corrupt native child painting when a single giant
+        # embedded frame exceeds native coordinate limits at high DPI. Keep
+        # each page bounded, including long core descriptions and dropdowns.
+        options=sorted(self.app.core.option_defs.items(),key=lambda x:(x[1].get('category',''),x[1]['label']))
+        per_page=6;pages=max(1,(len(options)+per_page-1)//per_page)
+        self.core_page=max(0,min(pages-1,getattr(self,'core_page',0)))
+        nav=ttk.Frame(f,style='Card.TFrame');nav.grid(row=2,columnspan=2,sticky='ew',pady=self.px(6))
+        def move(delta):
+            self.core_page+=delta;self.core_tab()
+        ttk.Button(nav,text='Previous',command=lambda:move(-1),state='normal' if self.core_page>0 else 'disabled').pack(side='left')
+        ttk.Label(nav,text=f'Page {self.core_page+1} / {pages} · {len(options)} options',style='CardMuted.TLabel').pack(side='left',expand=True,padx=self.px(6))
+        ttk.Button(nav,text='Next',command=lambda:move(1),state='normal' if self.core_page+1<pages else 'disabled').pack(side='right')
+        for k,d in options[self.core_page*per_page:(self.core_page+1)*per_page]:
+            lock=core_locked(k,d);v=tk.StringVar(value=self.app.core.options[k].decode());self.core_vars.append(v)
+            w=ttk.Combobox(f,textvariable=v,values=d['values'],state='disabled' if lock else 'readonly',width=20)
+            w.bind('<<ComboboxSelected>>',lambda e,key=k,var=v:self.change_core(key,var));self.row(f,d['label'],w)
             info=lock or d.get('info','')
             if info:ttk.Label(f,text=info,style='CardMuted.TLabel',wraplength=self.px(580)).grid(row=f.grid_size()[1],columnspan=2,sticky='w',pady=(0,self.px(8)))
         self.install_wheel_bindings(parent)
+        canvas=self.canvases['Core options'];canvas.yview_moveto(0)
+        if self.active_page=='Core options':canvas.update_idletasks()
     def cheat_tab(self):
         if 'Cheats' not in self.built_pages:return
         parent=self.tabs['Cheats']
@@ -871,45 +908,3 @@ class Settings:
         except Exception as e:self.note.set(str(e))
 
 
-def open_speed_popup(app):
-    """Small standalone speed editor; does not construct Settings."""
-    existing=getattr(app,'speed_popup',None)
-    if existing is not None and existing.winfo_exists():
-        existing.lift();existing.focus_force();return
-    p=Settings.P;px=app.px
-    win=tk.Toplevel(app.tk);app.speed_popup=win;win.withdraw()
-    win.title('Fast-forward speed');win.configure(bg=p['bg']);win.resizable(False,False)
-    win.attributes('-topmost',True)
-    frame=tk.Frame(win,bg=p['card'],padx=px(16),pady=px(12));frame.pack(fill='both',expand=True,padx=px(10),pady=px(10))
-    tk.Label(frame,text='Fast-forward speed',bg=p['card'],fg=p['text'],font=('Segoe UI',11,'bold')).pack(anchor='w')
-    tk.Label(frame,text='1–50× · left-click Speed to toggle',bg=p['card'],fg=p['muted'],font=('Segoe UI',9)).pack(anchor='w')
-    row=tk.Frame(frame,bg=p['card']);row.pack(fill='x',pady=px(8))
-    value=tk.DoubleVar(win,value=app.theme['fast_speed'])
-    display=tk.StringVar(win,value=f"{value.get():g}×")
-    entry=tk.Entry(row,textvariable=display,width=7,justify='center',bg=p['input'],fg=p['text'],insertbackground=p['text'],relief='flat')
-    entry.pack(side='right',padx=(px(14),0),ipady=px(4))
-    def refresh():
-        value.set(app.theme['fast_speed']);display.set(f"{value.get():g}×")
-    win.refresh_speed=refresh
-    def apply(raw):
-        try:
-            import math
-            number=float(raw)
-            if not math.isfinite(number):raise ValueError()
-            number=round(max(1.,min(50.,number)),1)
-            if number!=app.theme['fast_speed']:app.apply_setting('fast_speed',number)
-        except (ValueError,TypeError):pass
-        refresh()
-    slider=RoundedSlider(row,value,1,50,.1,apply,px,p);slider.configure(width=px(290));slider.pack(side='left',fill='x',expand=True)
-    def enter(event=None):
-        apply(display.get().strip().removesuffix('×'));return 'break'
-    entry.bind('<Return>',enter);entry.bind('<FocusOut>',enter)
-    def close(event=None):
-        app.speed_popup=None;win.destroy()
-    tk.Button(frame,text='Done',command=close,bg=p['accent'],fg=p['text'],activebackground=p['hover'],activeforeground=p['text'],relief='flat',padx=px(14),pady=px(4)).pack(anchor='e')
-    win.protocol('WM_DELETE_WINDOW',close);win.bind('<Escape>',close)
-    win.update_idletasks()
-    w,h=win.winfo_reqwidth(),win.winfo_reqheight()
-    x,y=win.winfo_pointerx(),win.winfo_pointery()
-    win.geometry(f'+{max(0,min(x,win.winfo_screenwidth()-w))}+{max(0,min(y,win.winfo_screenheight()-h))}')
-    win.deiconify();win.lift();win.focus_force()
