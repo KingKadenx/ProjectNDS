@@ -11,8 +11,8 @@ from types import SimpleNamespace
 release=Path(__file__).resolve().parents[2]/'release'
 sys.path.insert(0,str(release))
 # Settings needs only pygame's key-name lookup for this UI test.
-sys.modules['pygame']=SimpleNamespace(key=SimpleNamespace(key_code=lambda k:k.lower()))
-from settings import DEFAULTS, Settings, section_defaults, RoundedSlider, pad_labels, pad_pressed, speed_fraction, speed_from_fraction, display_version, pad_stick, pad_stylus_pressed, pad_semantic_binding, PadContacts, TOUCHPAD_BINDINGS
+sys.modules['pygame']=SimpleNamespace(key=SimpleNamespace(key_code=lambda k:k.lower()),error=ValueError)
+from settings import DEFAULTS, Settings, section_defaults, RoundedSlider, pad_labels, pad_pressed, speed_fraction, speed_from_fraction, display_version, pad_stick, pad_stylus_pressed, pad_semantic_binding, PadContacts, TOUCHPAD_BINDINGS, BIND_ACTIONS, DS_ACTIONS, HOTKEY_ACTIONS, SLOT_ACTIONS, keyboard_binding, keyboard_parts, controller_binding, controller_value, legacy_bindings, valid_binding
 from core import Core, normalize_cheat, validate_cheats
 
 root=tk.Tk()
@@ -26,7 +26,8 @@ class FakeApp:
     def __init__(self):self.theme=theme;self.settings=None;self.pad_info={};self.active_pad=set()
     def pad_active(self,device):return set(self.active_pad)
     def apply_setting(self,key,value):self.theme[key]=value
-    def apply_binding(self,group,name,key):self.theme[group][name]=key
+    def apply_binding(self,group,name,value):
+        index,binding=value;self.theme[group][name][index]=binding
     def restore_section(self,section):self.theme.update(section_defaults(section))
     def toggle_full(self):pass
     def apply_core_option(self,key,value):pass
@@ -40,24 +41,26 @@ try:
         assert len(win.pages)==7
         assert win.built_pages=={'Audio'} and not win.binding_widgets
         win.show_page('Controls');root.update()
-        assert len(win.binding_widgets)==len(theme['keys'])+len(theme['hotkeys'])+len(theme['slot_keys'])
-        assert theme['slot_save_modifier']=='Shift' and theme['slot_load_modifier']=='Ctrl'
-        assert win.slot_column.master is win.pad_column.master
-        assert win.pad_widgets['A'][2].instate(['disabled'])
-        assert win.pad_widgets['Stylus tap'][0].get()=='R3 (automatic)'
-        assert 'Touchpad Left' in win.pad_widgets['A'][1]['values'] and 'Touchpad Right' in win.pad_widgets['Stylus tap'][1]['values']
+        assert len(win.binding_widgets)==2*len(BIND_ACTIONS)
+        assert win.binding_widgets['A',0][1].cget('text')=='X'
+        assert win.binding_widgets['Stylus tap',0][1].cget('text')=='R3 (automatic)'
         assert 'stylus_speed' in win.numeric_editors and 'stylus_deadzone' in win.numeric_editors
         app.pad_info={7:{'name':'DualSense Wireless Controller','labels':pad_labels('DualSense Wireless Controller',{'a':'b1','b':'b2','x':'b0','rightshoulder':'b5','lefttrigger':'a4'},8)}}
         win.refresh_pad_devices()
-        assert win.pad_widgets['A'][0].get()=='Square'
-        app.active_pad={1};win.begin_pad_record('A');win.poll_pad_record()
-        assert win.pad_capture is not None and theme['pad_buttons']['A']==0
+        assert win.binding_widgets['A',1][1].cget('text')=='Square'
+        app.active_pad={1};win.begin_capture('A',1);win.poll_pad_record()
+        assert win.pad_capture is not None and theme['bindings']['A'][1]=='pad:0'
         app.active_pad=set();win.poll_pad_record()
         app.active_pad={1};win.poll_pad_record()
-        assert win.pad_capture is None and theme['pad_buttons']['A']==1 and win.pad_widgets['A'][0].get()=='Cross'
-        app.active_pad=set();win.begin_pad_record('B');app.active_pad={'a4+'};win.poll_pad_record()
-        assert theme['pad_buttons']['B']=='a4+' and win.pad_widgets['B'][0].get()=='L2'
-        win.restore_defaults('Controls');assert theme['pad_buttons']==DEFAULTS['pad_buttons']
+        assert win.pad_capture is None and theme['bindings']['A'][1]=='pad:1' and win.binding_widgets['A',1][1].cget('text')=='Cross'
+        app.active_pad=set();win.begin_capture('Save state',1);app.active_pad={5};win.poll_pad_record()
+        assert theme['bindings']['Save state']==['key:f5','pad:5'] and win.binding_widgets['Save state',1][1].cget('text')=='R1'
+        app.active_pad=set();win.begin_capture('Load slot 4',1);app.active_pad={'touchpad-right'};win.poll_pad_record()
+        assert theme['bindings']['Load slot 4'][1]=='pad:touchpad-right'
+        win.begin_capture('B',1);win.on_key(SimpleNamespace(keysym='q',state=0))
+        assert theme['bindings']['B'][1]=='key:q'
+        win.set_binding('B',1,None);assert theme['bindings']['B'][1] is None
+        win.restore_defaults('Controls');assert theme['bindings']==DEFAULTS['bindings']
         app.active_pad=set();app.pad_info={};win.refresh_pad_devices()
         for page in win.pages:
             win.show_page(page);root.update()
@@ -72,11 +75,11 @@ try:
         assert win.nav['Cheats'].icon=='shark'
         assert win.nav['Appearance'].icon=='brush'
         assert win.nav['Display'].icon=='monitor'
-        app.theme['keys']['A']='x';app.theme['keys']['B']='x'
-        app.theme['hotkeys']['Save state']='f1';app.theme['hotkeys']['Load state']='f1'
+        theme['bindings']['A'][0]='key:x';theme['bindings']['B'][0]='key:x'
+        theme['bindings']['Save state'][1]='pad:5';theme['bindings']['Load state'][1]='pad:5'
         win.refresh_binding_conflicts()
-        assert win.conflict_colors['x']!=win.conflict_colors['f1']
-        assert win.binding_widgets['keys','A'][0].cget('background')==win.binding_widgets['keys','B'][0].cget('background')
+        assert win.conflict_colors['key','', 'x']!=win.conflict_colors['pad:5']
+        assert win.binding_widgets['A',0][0].cget('background')==win.binding_widgets['B',0][0].cget('background')
         win.show_page('Appearance');root.update()
         assert len(win.color_swatches)==5
         for key,(canvas,shape) in win.color_swatches.items():assert canvas.itemcget(shape,'fill')==theme[key]
@@ -112,7 +115,7 @@ try:
 
         assert all(theme[k]==v for k,v in before.items() if k not in section_defaults('Audio'))
         win.restore_defaults('Controls')
-        assert theme['keys']==DEFAULTS['keys'] and theme['hotkeys']==DEFAULTS['hotkeys'] and theme['slot_keys']==DEFAULTS['slot_keys']
+        assert theme['bindings']==DEFAULTS['bindings']
         assert not win.conflict_colors
         win.show_page('Emulation');root.update()
         speed_out,begin_speed,finish_speed,_=win.numeric_editors['fast_speed']
@@ -503,12 +506,12 @@ def test_virtual_stylus():
     # Exercise actual app controller polling, independent of mouse and keyboard.
     clock=[10.]
     ids={name:i for i,name in enumerate(('Up','Down','Left','Right','A'))}
-    methods=[n for n in app_class.body if isinstance(n,ast.FunctionDef) and n.name in ('controller_input','stylus_geometry','update_stylus','pad_binding_pressed','touchpad_event','pad_active')]
-    ns.update({'time':SimpleNamespace(monotonic=lambda:clock[0]),'pg':SimpleNamespace(error=RuntimeError,key=SimpleNamespace(get_focused=lambda:True)),
-        'IDS':ids,'pad_pressed':pad_pressed,'pad_stick':pad_stick,'pad_semantic_binding':pad_semantic_binding,'pad_stylus_pressed':pad_stylus_pressed,'TOUCHPAD_BINDINGS':TOUCHPAD_BINDINGS})
+    methods=[n for n in app_class.body if isinstance(n,ast.FunctionDef) and n.name in ('controller_input','stylus_geometry','update_stylus','pad_binding_pressed','touchpad_event','pad_active','pad_action_pressed','current_modifier')]
+    ns.update({'time':SimpleNamespace(monotonic=lambda:clock[0]),'pg':SimpleNamespace(error=RuntimeError,KMOD_SHIFT=1,KMOD_CTRL=2,KMOD_ALT=4,key=SimpleNamespace(get_focused=lambda:True,get_pressed=lambda:{},get_mods=lambda:0)),
+        'IDS':ids,'pad_pressed':pad_pressed,'pad_stick':pad_stick,'pad_semantic_binding':pad_semantic_binding,'pad_stylus_pressed':pad_stylus_pressed,'TOUCHPAD_BINDINGS':TOUCHPAD_BINDINGS,'DS_ACTIONS':DS_ACTIONS})
     exec(compile(ast.Module(body=methods,type_ignores=[]),'stylus-poll-test','exec'),ns)
     app=SimpleNamespace(theme=copy.deepcopy(DEFAULTS),settings=None,core=object(),frame=object(),layout='custom',layout_edit=False,
-        speed_popup=False,restoring=False,paused=False,custom_geometry=[geometry,geometry],touch_rect=None,joys={1:joy},pad_info={1:{'mapping':mapping,'labels':{}}},pad_contacts=PadContacts(),
+        speed_popup=False,restoring=False,paused=False,custom_geometry=[geometry,geometry],touch_rect=None,joys={1:joy},pad_info={1:{'mapping':mapping,'labels':{}}},pad_contacts=PadContacts(),pad_map={'Up':{'direction-up'},'Down':{'direction-down'},'Left':{'direction-left'},'Right':{'direction-right'},'Stylus tap':{'auto-r3'}},stylus_keys=[],
         stylus_clock=10.,stylus_position=(.5,.5),stylus_visible=False,stylus_down=False,stylus_pending=False,stylus_device=None)
     for method in methods:setattr(app,method.name,ns[method.name].__get__(app))
     buttons=app.controller_input()
@@ -519,19 +522,19 @@ def test_virtual_stylus():
     assert not app.stylus_down and not app.stylus_pending
     # pygame-ce's native event attributes are instance_id/touch_id/finger_id.
     ns['pg'].CONTROLLERTOUCHPADDOWN=100;ns['pg'].CONTROLLERTOUCHPADMOTION=101;ns['pg'].CONTROLLERTOUCHPADUP=102
-    app.theme['pad_buttons']['A']='touchpad-left';app.theme['pad_buttons']['Stylus tap']='touchpad-right'
+    app.pad_map['A']={'touchpad-left'};app.pad_map['Stylus tap']={'touchpad-right'}
     def contact(event_type,x,finger=0,device=1):
         assert app.touchpad_event(SimpleNamespace(type=event_type,instance_id=device,touch_id=0,finger_id=finger,x=x))
     contact(100,.2);contact(101,.8)
-    assert app.pad_active(1)=={'touchpad-left'} and ids['A'] in app.controller_input()
+    assert app.pad_active(1)&set(TOUCHPAD_BINDINGS)=={'touchpad-left'} and ids['A'] in app.controller_input()
     contact(100,.8,1);app.update_stylus()
-    assert app.stylus_down and app.pad_active(1)=={'touchpad-left','touchpad-right'}
+    assert app.stylus_down and app.pad_active(1)&set(TOUCHPAD_BINDINGS)=={'touchpad-left','touchpad-right'}
     contact(102,.8);contact(102,.8,1)
-    assert app.pad_active(1)=={'touchpad-left','touchpad-right'} # very short taps survive polling
+    assert app.pad_active(1)&set(TOUCHPAD_BINDINGS)=={'touchpad-left','touchpad-right'} # very short taps survive polling
     clock[0]+=.11;app.update_stylus()
-    assert not app.pad_active(1) and not app.stylus_down
-    contact(100,.8,device=2);assert not app.pad_active(1)
-    contact(100,.1);app.pad_contacts.clear(1);assert not app.pad_active(1)
+    assert not (app.pad_active(1)&set(TOUCHPAD_BINDINGS)) and not app.stylus_down
+    contact(100,.8,device=2);assert not (app.pad_active(1)&set(TOUCHPAD_BINDINGS))
+    contact(100,.1);app.pad_contacts.clear(1);assert not (app.pad_active(1)&set(TOUCHPAD_BINDINGS))
     app.layout_edit=True;pressed.add(9);app.update_stylus()
     assert not app.stylus_down and not app.stylus_pending
 test_virtual_stylus()
@@ -667,18 +670,45 @@ with tempfile.TemporaryDirectory() as d, ThreadPoolExecutor(max_workers=1) as di
     app.core.resume_state=broken
     app.load_state_async();app.job[0].result(timeout=2);app.poll_jobs()
     assert not app.paused and not app.restoring and 'bad state' in messages[-1]
-# Modifier-aware slot bindings must never also trigger plain F1/F2 actions.
-hotkey=next(n for n in app_class.body if isinstance(n,ast.FunctionDef) and n.name=='dispatch_hotkeys')
-ns_keys={'pg':SimpleNamespace(KMOD_SHIFT=1,KMOD_CTRL=2,KMOD_ALT=4)}
-exec(compile(ast.Module(body=[hotkey],type_ignores=[]),'slot-key-test','exec'),ns_keys)
-calls=[]
-app=SimpleNamespace(core=object(),job=None,slot_hotkeys={'f1':1,'f2':2},hotkeys={'f1':['Open'],'f2':['Settings']},
-    theme={'slot_save_modifier':'Shift','slot_load_modifier':'Ctrl'},apply_setting=lambda k,v:calls.append((k,v)),action=calls.append)
-dispatch=ns_keys['dispatch_hotkeys'].__get__(app)
-dispatch('f1',1);dispatch('f2',2);dispatch('f1',0);dispatch('f2',4)
-assert calls==[('state_slot',1),'Save state',('state_slot',2),'Load state','Open']
-calls.clear();app.theme['slot_save_modifier']='Alt';dispatch('f2',4)
-assert calls==[('state_slot',2),'Save state']
+# Two mixed-device binds per action and edge-triggered hotkeys.
+def test_mixed_bindings():
+    with tempfile.TemporaryDirectory() as d:
+        root_path=Path(d)
+        (root_path/'theme.json').write_text(json.dumps({'keys':{'A':'q'},'pad_buttons':{'A':7,'Stylus tap':'touchpad-right'},'hotkeys':{'Save state':'f3'},'slot_save_modifier':'Alt'}))
+        cfg=read_config(root_path)
+        assert cfg['bindings']['A']==['key:q','pad:7']
+        assert cfg['bindings']['Stylus tap']==['pad:touchpad-right',None]
+        assert cfg['bindings']['Save slot 1']==['key:Alt|f1',None]
+        assert cfg['bindings']['Load slot 1']==['key:Ctrl|f1',None]
+        cfg['bindings']['Save state']=['pad:4','pad:5']
+        cfg['bindings']['Load slot 3']=['key:Ctrl|f3','pad:touchpad-left']
+        save_config(root_path,cfg);assert read_config(root_path)['bindings']==cfg['bindings']
+        cfg['bindings']['A']=[None,None];save_config(root_path,cfg);assert read_config(root_path)['bindings']['A']==[None,None]
+    clock_keys=set();pad_actions=set();calls=[];mods=[0];focus=[True]
+    methods=[n for n in app_class.body if isinstance(n,ast.FunctionDef) and n.name in ('rebind','current_modifier','run_bound_actions','poll_bound_hotkeys')]
+    ns={'pg':SimpleNamespace(KMOD_SHIFT=1,KMOD_CTRL=2,KMOD_ALT=4,key=SimpleNamespace(key_code=lambda k:k,get_focused=lambda:focus[0],get_pressed=lambda:SimpleNamespace(__getitem__=None),get_mods=lambda:mods[0])),
+        'IDS':{'A':1},'keyboard_parts':keyboard_parts,'controller_value':controller_value,'HOTKEY_ACTIONS':HOTKEY_ACTIONS,'SLOT_ACTIONS':SLOT_ACTIONS}
+    class Pressed:
+        def __getitem__(self,k):return k in clock_keys
+    ns['pg'].key.get_pressed=lambda:Pressed()
+    exec(compile(ast.Module(body=methods,type_ignores=[]),'mixed-bindings-test','exec'),ns)
+    cfg=copy.deepcopy(DEFAULTS);cfg['bindings']['Save state']=['key:f5','pad:4'];cfg['bindings']['Load state']=['pad:5','pad:6']
+    app=SimpleNamespace(theme=cfg,core=object(),job=None,settings=None,layout_edit=False,speed_popup=False,action=calls.append,apply_setting=lambda k,v:calls.append((k,v)),pad_action_pressed=lambda n:n in pad_actions)
+    for method in methods:setattr(app,method.name,ns[method.name].__get__(app))
+    app.rebind();app.poll_bound_hotkeys()
+    pad_actions.add('Save state');app.poll_bound_hotkeys();app.poll_bound_hotkeys()
+    assert calls==['Save state']
+    clock_keys.add('f5');app.poll_bound_hotkeys();assert calls==['Save state']
+    pad_actions.clear();clock_keys.clear();app.poll_bound_hotkeys()
+    pad_actions.add('Load state');app.poll_bound_hotkeys();assert calls[-1]=='Load state'
+    pad_actions.clear();app.poll_bound_hotkeys()
+    mods[0]=1;clock_keys.add('f1');app.poll_bound_hotkeys()
+    assert calls[-2:]==[('state_slot',1),'Save state']
+    app.settings=object();app.poll_bound_hotkeys();app.settings=None;app.poll_bound_hotkeys()
+    assert calls.count('Save state')==2
+    focus[0]=False;app.poll_bound_hotkeys();focus[0]=True;app.poll_bound_hotkeys()
+    assert calls.count('Save state')==2
+test_mixed_bindings()
 startup=source.split("if __name__=='__main__' and os.environ.get('PROJECTNDS_STARTUP_CHECKED')",1)[0]
 ns={}
 exec(compile(startup,'startup-test','exec'),ns)
