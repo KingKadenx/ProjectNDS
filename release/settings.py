@@ -8,7 +8,7 @@ from core import normalize_cheat,GoogleDrive,GOOGLE_BUNDLED_CLIENT
 
 DEFAULTS={
  'volume':.7,'muted':False,'mute_unfocused':True,'pause_unfocused':False,
- 'speed':1.,'fast_speed':2.,'audio_fast':False,'screen_gap':8,'screen_filter':'nearest',
+ 'speed':1.,'fast_speed':2.,'audio_fast':True,'audio_fast_migrated':False,'screen_gap':8,'screen_filter':'nearest',
  'layout':'vertical','swap_screens':False,'integer_scale':False,'show_status':True,'ui_scale':'Auto','hidpi_initialized':False,'auto_update':True,'reopen_last_rom':True,'resume_last_state':True,'last_rom':'','cloud_enabled':False,'cloud_folder':'',
  'window_width':900,'window_height':800,'state_slot':1,'gamepad':True,
  'pad_buttons':{'A':0,'B':1,'X':2,'Y':3,'L':4,'R':5,'Select':6,'Start':7},
@@ -35,6 +35,8 @@ def read_config(root):
     for k,v in raw.items():
         if k in ('keys','hotkeys','pad_buttons','core_options') and isinstance(v,dict):cfg[k].update(v)
         else:cfg[k]=v
+    if not cfg.get('audio_fast_migrated'):
+        cfg['audio_fast']=True;cfg['audio_fast_migrated']=True
     return cfg
 
 def save_config(root,cfg):
@@ -427,7 +429,7 @@ class Settings:
     def build(self):
         f=self.section('Audio','Playback','Adjust sound without restarting the game.')
         self.scale(f,'Volume (0–100%)','volume',0,1,.01)
-        for label,key in [('Mute all sound','muted'),('Mute when unfocused','mute_unfocused'),('Audio during fast-forward (experimental)','audio_fast')]:self.check(f,label,key)
+        for label,key in [('Mute all sound','muted'),('Mute when unfocused','mute_unfocused'),('Audio during fast-forward','audio_fast')]:self.check(f,label,key)
         f=self.section('Controls','Input setup','Choose a binding to assign a different key.')
         self.check(f,'Enable gamepad (D-pad / stick)','gamepad')
         group=ttk.Frame(self.tabs['Controls']);group.pack(fill='x');group.columnconfigure(0,weight=3);group.columnconfigure(1,weight=2)
@@ -482,8 +484,17 @@ class Settings:
         f=self.section('Appearance','Application identity')
         for key in ('title','subtitle'):self.entry(f,key.capitalize(),key)
         f=self.section('Appearance','Game window palette','Select a custom hexadecimal color.')
+        self.color_swatches={}
         for key in ('background','panel','accent','text','muted_color'):
-            b=ttk.Button(f,text=self.app.theme[key]);b.configure(command=lambda k=key,w=b:self.pick_color(k,w));self.track(key,lambda k=key,w=b:w.configure(text=self.app.theme[k]));self.row(f,key.replace('_',' ').title(),b)
+            box=ttk.Frame(f,style='Card.TFrame')
+            swatch=tk.Canvas(box,width=self.px(24),height=self.px(24),bg=self.P['card'],highlightthickness=0,borderwidth=0)
+            swatch.pack(side='left',padx=(0,self.px(10)))
+            shape=swatch.create_rectangle(1,1,self.px(24)-1,self.px(24)-1,fill=self.app.theme[key],outline=self.P['muted'])
+            b=ttk.Button(box,text=self.app.theme[key]);b.pack(side='left',fill='x',expand=True)
+            b.configure(command=lambda k=key,w=b:self.pick_color(k,w));swatch.bind('<Button-1>',lambda e,k=key,w=b:self.pick_color(k,w));swatch.configure(cursor='hand2')
+            def refresh(k=key,w=b,c=swatch,i=shape):
+                w.configure(text=self.app.theme[k]);c.itemconfigure(i,fill=self.app.theme[k])
+            self.track(key,refresh);self.color_swatches[key]=(swatch,shape);self.row(f,key.replace('_',' ').title(),box)
         self.core_tab();self.cheat_tab()
     def refresh_google_status(self):
         try:
@@ -559,7 +570,7 @@ class Settings:
         win,f=self.dialog('Reload ROM','Unsaved in-game progress will be lost. Save in game before reloading.')
         buttons=ttk.Frame(f);buttons.pack(fill='x')
         def confirm():
-            win.destroy();self.app.load(self.app.rom);self.core_tab()
+            win.destroy();self.app.load(self.app.rom)
         ttk.Button(buttons,text='Cancel',command=win.destroy).pack(side='left');ttk.Button(buttons,text='Reload',style='Accent.TButton',command=confirm).pack(side='right');self.reveal_dialog(win)
     def pick_color(self,key,widget):
         import re
@@ -577,7 +588,9 @@ class Settings:
             b=tk.Button(swatches,bg=color,activebackground=color,relief='flat',borderwidth=0,width=2,height=1,command=lambda c=color:v.set(c));b.pack(side='left',padx=self.px(2))
         def apply():
             color=validate()
-            if color:self.changed(key,color);widget.configure(text=color);win.destroy()
+            if color and self.changed(key,color):
+                for refresh in self.value_refresh.get(key,()):refresh()
+                win.destroy()
         buttons=ttk.Frame(f);buttons.pack(fill='x');ttk.Button(buttons,text='Cancel',command=win.destroy).pack(side='left');ttk.Button(buttons,text='Apply',style='Accent.TButton',command=apply).pack(side='right');entry.bind('<Return>',lambda e:apply());self.reveal_dialog(win);entry.focus_set()
     def refresh_binding_conflicts(self):
         # SDL key codes identify aliases of the same physical key as well.
