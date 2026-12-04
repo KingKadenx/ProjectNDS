@@ -4,6 +4,7 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, colorchooser, messagebox
 import pygame as pg
+from core import normalize_cheat
 
 DEFAULTS={
  'volume':.7,'muted':False,'mute_unfocused':True,'pause_unfocused':False,
@@ -105,7 +106,7 @@ class RoundedSlider(tk.Canvas):
 
 class Settings:
     P={'bg':'#11151D','sidebar':'#171D28','card':'#1C2430','input':'#293342','border':'#344052','text':'#E7EDF7','muted':'#A4B1C4','accent':'#2785DE','hover':'#35465C'}
-    PAGES={'Audio':('♪','Sound and playback behavior'),'Controls':('⌘','Configure keyboard, controller and emulator shortcuts'),'Display':('▣','Screen layout, scaling and presentation'),'Emulation':('⚙','Speed, save states and startup updates'),'Appearance':('◈','Customize the emulator title and palette'),'Core options':('▤','Advanced settings from the installed emulation core')}
+    PAGES={'Audio':('♪','Sound and playback behavior'),'Controls':('⌘','Configure keyboard, controller and emulator shortcuts'),'Display':('▣','Screen layout, scaling and presentation'),'Emulation':('⚙','Speed, save states and startup updates'),'Appearance':('◈','Customize the emulator title and palette'),'Core options':('▤','Advanced settings from the installed emulation core'),'Cheats':('◇','Manage Action Replay DS codes for the loaded ROM')}
     def __init__(self,app):
         self.app=app;self.win=tk.Toplevel(app.tk);self.win.withdraw();self.win.title('Project NDS — Settings')
         self.factor=app.ui_factor;self.px=lambda n:max(1,round(n*self.factor))
@@ -207,10 +208,14 @@ class Settings:
         if self.active_page:self.pages[self.active_page].pack_forget()
         self.active_page=title;self.pages[title].pack(fill='both',expand=True)
         self.heading.configure(text=title);self.subheading.configure(text=self.PAGES[title][1])
+        self.reset_button.configure(text='Disable all' if title=='Cheats' else 'Restore defaults')
+        if title=='Cheats':self.cheat_tab()
         for name,b in self.nav.items():b.configure(style='Selected.Nav.TButton' if name==title else 'Nav.TButton')
     def confirm_reset(self):
         section=self.active_page
         if not section:return
+        if section=='Cheats':
+            self.disable_cheats();return
         description='Restore only '+section.lower()+' to its original defaults? Other settings, ROMs and save files will not change.'
         if section=='Core options':description+=' Some core settings require a ROM reload; locked options remain controlled by the frontend.'
         win,f=self.dialog('Restore '+section+' defaults',description)
@@ -386,7 +391,7 @@ class Settings:
         f=self.section('Appearance','Game window palette','Select a custom hexadecimal color.')
         for key in ('background','panel','accent','text','muted_color'):
             b=ttk.Button(f,text=self.app.theme[key]);b.configure(command=lambda k=key,w=b:self.pick_color(k,w));self.track(key,lambda k=key,w=b:w.configure(text=self.app.theme[k]));self.row(f,key.replace('_',' ').title(),b)
-        self.core_tab()
+        self.core_tab();self.cheat_tab()
     def dialog(self,title,description):
         win=tk.Toplevel(self.win);win.withdraw();win.title(title);win.configure(bg=self.P['bg']);win.transient(self.win);win.resizable(False,False)
         f=ttk.Frame(win,padding=self.px(18));f.pack(fill='both',expand=True)
@@ -466,6 +471,76 @@ class Settings:
             info=lock or d.get('info','')
             if info:ttk.Label(f,text=info,style='CardMuted.TLabel',wraplength=self.px(580)).grid(row=f.grid_size()[1],columnspan=2,sticky='w',pady=(0,self.px(8)))
         self.install_wheel_bindings(parent)
+    def cheat_tab(self):
+        parent=self.tabs['Cheats']
+        for w in parent.winfo_children():w.destroy()
+        core=getattr(self.app,'core',None)
+        f=self.section('Cheats','Action Replay DS','Paste codes for your exact ROM version. Back up your in-game save before enabling cheats. Disabling a code does not reverse changes it already made.')
+        if not core:
+            ttk.Label(f,text='Open a Nintendo DS ROM first.',style='CardMuted.TLabel').grid(row=2,column=0,columnspan=2,sticky='w');self.install_wheel_bindings(parent);return
+        if not getattr(core,'cheats_supported',False) or core.cheats_error:
+            ttk.Label(f,text=getattr(core,'cheats_error','') or 'This core does not expose the cheat API.',style='CardMuted.TLabel',wraplength=self.px(550)).grid(row=2,column=0,columnspan=2,sticky='w');self.install_wheel_bindings(parent);return
+        ttk.Label(f,text=self.app.rom.name,style='Card.TLabel',wraplength=self.px(400)).grid(row=2,column=0,sticky='w')
+        ttk.Button(f,text='+ Add cheat',style='Accent.TButton',command=self.edit_cheat).grid(row=2,column=1,sticky='e')
+        f=self.section('Cheats','Saved cheats',f"{sum(c['enabled'] for c in core.cheats)} enabled  /  {len(core.cheats)} total")
+        if not core.cheats:ttk.Label(f,text='No codes yet. Click Add cheat to create one.',style='CardMuted.TLabel').grid(row=2,columnspan=2,sticky='w')
+        for i,item in enumerate(core.cheats):
+            row=ttk.Frame(f,style='Card.TFrame');row.grid(row=2+i,column=0,columnspan=2,sticky='ew',pady=self.px(5))
+            v=tk.BooleanVar(master=row,value=item['enabled'])
+            toggle=ttk.Checkbutton(row,variable=v,style='Toggle.TCheckbutton',command=lambda n=i,var=v:self.toggle_cheat(n,var.get()))
+            toggle._cheat_var=v;toggle.pack(side='left',padx=(0,self.px(8)))
+            info=ttk.Frame(row,style='Card.TFrame');info.pack(side='left',fill='x',expand=True)
+            ttk.Label(info,text=item['name'],style='Card.TLabel',wraplength=self.px(300)).pack(anchor='w')
+            ttk.Label(info,text=f"{len(item['code'].splitlines())} lines · "+('Enabled' if item['enabled'] else 'Disabled'),style='CardMuted.TLabel').pack(anchor='w')
+            ttk.Button(row,text='Delete',command=lambda n=i:self.delete_cheat(n)).pack(side='right',padx=(self.px(5),0))
+            ttk.Button(row,text='Edit',command=lambda n=i:self.edit_cheat(n)).pack(side='right')
+        self.install_wheel_bindings(parent)
+    def save_cheats(self,entries,core=None):
+        try:
+            if core is not None and core is not self.app.core:raise RuntimeError('ROM changed; reopen the cheat editor.')
+            self.app.core.replace_cheats(entries);self.cheat_tab();self.note.set('Cheats saved. Changes apply on the next emulated frame.');return True
+        except Exception as e:self.note.set(str(e));self.cheat_tab();return False
+    def toggle_cheat(self,index,enabled):
+        entries=copy.deepcopy(self.app.core.cheats);entries[index]['enabled']=enabled;self.save_cheats(entries)
+    def disable_cheats(self):
+        core=getattr(self.app,'core',None)
+        if not core or not getattr(core,'cheats_supported',False):return
+        self.save_cheats([{**item,'enabled':False} for item in core.cheats])
+    def delete_cheat(self,index):
+        core=self.app.core
+        win,f=self.dialog('Delete cheat','Remove '+core.cheats[index]['name']+' from this ROM?')
+        buttons=ttk.Frame(f);buttons.pack(fill='x')
+        def confirm():
+            win.destroy()
+            if core is self.app.core:self.save_cheats([c for i,c in enumerate(core.cheats) if i!=index],core)
+        ttk.Button(buttons,text='Cancel',command=win.destroy).pack(side='left');ttk.Button(buttons,text='Delete',style='Accent.TButton',command=confirm).pack(side='right');self.reveal_dialog(win)
+    def edit_cheat(self,index=None):
+        core=self.app.core
+        item=core.cheats[index] if index is not None else {'name':'','code':'','enabled':False}
+        win,f=self.dialog('Edit cheat' if index is not None else 'Add cheat','Action Replay DS · two eight-digit hexadecimal words per line. New codes are disabled by default.')
+        name=tk.StringVar(win,value=item['name']);enabled=tk.BooleanVar(win,value=item['enabled'])
+        ttk.Label(f,text='Cheat name').pack(anchor='w');entry=ttk.Entry(f,textvariable=name);entry.pack(fill='x',pady=(0,self.px(12)))
+        ttk.Label(f,text='Action Replay code').pack(anchor='w')
+        box=ttk.Frame(f);box.pack(fill='both',expand=True)
+        editor=tk.Text(box,width=44,height=10,bg=self.P['input'],fg=self.P['text'],insertbackground=self.P['text'],selectbackground=self.P['accent'],font=('Consolas',11),wrap='none',relief='flat',padx=self.px(8),pady=self.px(8),undo=True)
+        scroll=ttk.Scrollbar(box,command=editor.yview);editor.configure(yscrollcommand=scroll.set);scroll.pack(side='right',fill='y');editor.pack(side='left',fill='both',expand=True);editor.insert('1.0',item['code'])
+        ttk.Checkbutton(f,text='Enable this cheat',variable=enabled,style='TCheckbutton').pack(anchor='w',pady=self.px(8))
+        error=ttk.Label(f,text='',style='Muted.TLabel',wraplength=self.px(400));error.pack(anchor='w')
+        def confirm():
+            try:
+                n=name.get().strip()
+                if not n or len(n)>120:raise ValueError('Enter a name (1–120 characters).')
+                code=normalize_cheat(editor.get('1.0','end-1c'))
+                if core is not self.app.core:raise RuntimeError('ROM changed; reopen the editor.')
+                entries=copy.deepcopy(core.cheats)
+                new={'name':n,'code':code,'enabled':enabled.get()}
+                if index is None:entries.append(new)
+                else:entries[index]=new
+                core.replace_cheats(entries)
+            except Exception as e:error.configure(text=str(e));return
+            win.destroy();self.cheat_tab();self.note.set('Cheat saved. Changes apply on the next emulated frame.')
+        buttons=ttk.Frame(f);buttons.pack(fill='x',pady=(self.px(8),0))
+        ttk.Button(buttons,text='Cancel',command=win.destroy).pack(side='left');ttk.Button(buttons,text='Save cheat',style='Accent.TButton',command=confirm).pack(side='right');self.reveal_dialog(win);entry.focus_set()
     def change_core(self,key,var):
         try:self.app.apply_core_option(key,var.get());self.note.set('Core option saved. Reload ROM if the change is not immediate.')
         except Exception as e:self.note.set(str(e))
