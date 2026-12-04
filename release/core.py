@@ -1,6 +1,6 @@
 """Minimal libretro host. No Nintendo emulation code is implemented here."""
 import ctypes as C
-import os, hashlib, time, json, re, gzip, tempfile, shutil
+import os, hashlib, time, json, re, gzip, tempfile
 from pathlib import Path
 
 P=C.c_void_p; U=C.c_uint; B=C.c_bool; S=C.c_size_t; I16=C.c_int16; STR=C.c_char_p
@@ -261,7 +261,7 @@ class Core:
         name,data=cloud_snapshot(self.state_file(slot),slot)
         target=queue/name
         if not target.exists():cloud_atomic(target,data)
-    def sync_cloud(self,folder,export_existing=True):
+    def sync_cloud(self,folder,export_existing=True,import_remote=True):
         target,queue=self.cloud_paths(folder)
         imported=0;copied=0
         # Copy every queued revision first; an offline save is never replaced
@@ -291,6 +291,7 @@ class Core:
                     name,data=cloud_snapshot(local,slot)
                     dest=target/name
                     if not dest.exists():cloud_atomic(dest,data);copied+=1
+            if not import_remote:continue
             for stamp,digest,file in sorted(latest.get(slot,[]),reverse=True):
                 if stamp<=local_stamp:break
                 try:data=read_cloud_snapshot(file,digest)
