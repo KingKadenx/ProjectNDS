@@ -376,11 +376,11 @@ class Settings:
         self.win.destroy();self.app.settings=None
     def changed(self,key,value):
         try:
-            if key in ('slot_save_modifier','slot_load_modifier'):
-                other='slot_load_modifier' if key=='slot_save_modifier' else 'slot_save_modifier'
-                if self.app.theme[other]==value:raise ValueError('Save and load must use different modifiers.')
             self.app.apply_setting(key,value)
-            if key in ('slot_save_modifier','slot_load_modifier'):self.refresh_binding_conflicts()
+            if key in ('slot_save_modifier','slot_load_modifier'):
+                for name in ('slot_save_modifier','slot_load_modifier'):
+                    for refresh in self.value_refresh.get(name,()):refresh()
+                self.refresh_binding_conflicts()
             self.note.set('Applied and saved: '+key);return True
         except Exception as e:self.note.set(str(e));return False
     def row(self,f,label,widget):
@@ -430,6 +430,7 @@ class Settings:
                 value=float(raw)/unit
                 if not math.isfinite(value) or not lo<=value<=hi:raise ValueError()
                 if step>=1 and not value.is_integer():raise ValueError()
+                if key=='fast_speed':value=round(value,1)
                 apply(int(value) if step>=1 else value)
             except ValueError:
                 self.note.set(f'Enter a valid number between {lo*unit:g} and {hi*unit:g}'+suffix+'.')
