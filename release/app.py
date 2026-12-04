@@ -256,24 +256,39 @@ def window_position():
     except Exception:pass
     return None
 
-def restore_window_position(position):
-    if not position:return
+def restore_window_position(position,align_top=False):
+    if not position and not align_top:return
     try:
         if sys.platform=='win32':
             import ctypes as C
             from ctypes import wintypes as W
-            user=C.windll.user32;hwnd=pg.display.get_wm_info()['window'];x,y=position
+            user=C.windll.user32;hwnd=pg.display.get_wm_info()['window']
             get=user.GetWindowRect;get.argtypes=[W.HWND,C.POINTER(W.RECT)];get.restype=W.BOOL
             rect=W.RECT()
             if not get(hwnd,C.byref(rect)):return
-            target=W.RECT(x,y,x+rect.right-rect.left,y+rect.bottom-rect.top)
             monitor=user.MonitorFromRect;monitor.argtypes=[C.POINTER(W.RECT),W.DWORD];monitor.restype=W.HMONITOR
+            if position:x,y=position
+            else:
+                # First migration: align the *visible* top edge with the
+                # monitor work area, accounting for DWM's invisible frame.
+                class MonitorInfo(C.Structure):
+                    _fields_=[('cbSize',W.DWORD),('rcMonitor',W.RECT),('rcWork',W.RECT),('dwFlags',W.DWORD)]
+                info=MonitorInfo();info.cbSize=C.sizeof(info)
+                query=user.GetMonitorInfoW;query.argtypes=[W.HMONITOR,C.POINTER(MonitorInfo)];query.restype=W.BOOL
+                if not query(monitor(C.byref(rect),2),C.byref(info)):return
+                visible=W.RECT();offset=0
+                try:
+                    dwm=C.windll.dwmapi.DwmGetWindowAttribute;dwm.argtypes=[W.HWND,W.DWORD,C.c_void_p,W.DWORD];dwm.restype=C.c_long
+                    if dwm(hwnd,9,C.byref(visible),C.sizeof(visible))==0:offset=visible.top-rect.top
+                except Exception:pass
+                x,y=rect.left,info.rcWork.top-offset
+            target=W.RECT(x,y,x+rect.right-rect.left,y+rect.bottom-rect.top)
             if not monitor(C.byref(target),0):return
             move=user.SetWindowPos;move.argtypes=[W.HWND,W.HWND,C.c_int,C.c_int,C.c_int,C.c_int,W.UINT];move.restype=W.BOOL
             move(hwnd,None,x,y,0,0,0x0001|0x0004|0x0010)
         else:
             from pygame._sdl2.video import Window
-            Window.from_display_module().position=tuple(position)
+            if position:Window.from_display_module().position=tuple(position)
     except Exception:pass
 
 def layout_local(dx,dy,angle):
@@ -337,7 +352,7 @@ class App:
         except pg.error:
             self.full=False;self.theme['start_fullscreen']=False
             self.screen=pg.display.set_mode((min(900,dw),min(800,dh)),pg.RESIZABLE)
-        if not self.full:restore_window_position(self.theme.get('window_position'))
+        if not self.full:restore_window_position(self.theme.get('window_position'),align_top=True)
         self.remember_window_size(flush=True)
         self.ui_factor=0;self.refresh_ui()
         self.core=None;self.sound=None;self.rom=None;self.paused=False;self.fast=False;self.running=True;self.layout=self.theme['layout'];self.frame=None;self.rects=[];self.touch_rect=None;self.next_frame=0.;self.notice='Open an .nds ROM to begin';self.notice_until=0;self.last_frame_obj=None;self.last_message_count=0
