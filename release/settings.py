@@ -56,6 +56,44 @@ def core_locked(key,definition):
     if any(x in k for x in ('screen_layout','screen_gap','screen_rotation','screen_swap','screenlayout')) or 'screen layout' in label or 'screen gap' in label or 'screen rotation' in label:return 'Use Display settings to keep touchscreen alignment'
     return ''
 
+def pad_labels(name,mapping,count):
+    """Translate SDL's actual physical mapping, never assume a universal index."""
+    import re
+    name=name.lower()
+    ps=any(x in name for x in ('dualsense','dualshock','playstation','ps4','ps5','ps3')) or name=='wireless controller'
+    titles={'a':'Cross' if ps else 'A','b':'Circle' if ps else 'B','x':'Square' if ps else 'X','y':'Triangle' if ps else 'Y',
+        'back':'Create/Share' if ps else 'Back/View','start':'Options' if ps else 'Start/Menu','guide':'PS' if ps else 'Guide',
+        'leftshoulder':'L1' if ps else 'LB','rightshoulder':'R1' if ps else 'RB','lefttrigger':'L2' if ps else 'LT','righttrigger':'R2' if ps else 'RT',
+        'leftstick':'L3','rightstick':'R3','dpup':'D-pad Up','dpdown':'D-pad Down','dpleft':'D-pad Left','dpright':'D-pad Right',
+        'touchpad':'Touchpad','misc1':'Mute/Extra'}
+    labels={i:'Button '+str(i) for i in range(count)}
+    for semantic,raw in mapping.items():
+        if semantic not in titles or not isinstance(raw,str):continue
+        if re.fullmatch(r'b\d+',raw):
+            i=int(raw[1:])
+            if 0<=i<count:labels[i]=titles[semantic]
+        elif re.fullmatch(r'h\d+\.[1248]',raw):labels[raw]=titles[semantic]
+        elif semantic in ('lefttrigger','righttrigger') and re.fullmatch(r'[+-]?a\d+~?',raw):
+            # Record trigger axes by their active end, not stick drift.
+            axis=re.search(r'a\d+',raw).group()
+            sign='-' if raw.startswith('-') or raw.endswith('~') else '+'
+            labels[axis+sign]=titles[semantic]
+    return labels
+
+def pad_pressed(joy,binding):
+    if isinstance(binding,int):return 0<=binding<joy.get_numbuttons() and bool(joy.get_button(binding))
+    if not isinstance(binding,str):return False
+    import re
+    m=re.fullmatch(r'a(\d+)([+-])',binding)
+    if m:
+        i=int(m[1])
+        return i<joy.get_numaxes() and joy.get_axis(i)*(1 if m[2]=='+' else -1)>.65
+    m=re.fullmatch(r'h(\d+)\.([1248])',binding)
+    if m and int(m[1])<joy.get_numhats():
+        x,y=joy.get_hat(int(m[1]));mask=(1 if y>0 else 4 if y<0 else 0)|(2 if x>0 else 8 if x<0 else 0)
+        return bool(mask&int(m[2]))
+    return False
+
 class RoundedSlider(tk.Canvas):
     """DPI-aware slider with a filled capsule track and circular thumb."""
     def __init__(self,parent,variable,lo,hi,step,command,px,palette):
@@ -182,11 +220,13 @@ class SidebarItem(tk.Canvas):
                 line(pos,2,pos,5);line(pos,19,pos,22)
                 line(2,pos,5,pos);line(19,pos,22,pos)
         elif name=='shark':
-            # Front-facing shark rising toward a small fish; open upward jaw.
-            line(7,22,6,16,3,18,5,11,4,6,8,8,10,13,12,15,14,13,16,8,20,6,19,11,21,18,18,16,17,22)
-            line(8,8,8,11,10,10);line(16,8,16,11,14,10)
-            oval(7,13,8.5,14.5,color);oval(15.5,13,17,14.5,color)
-            line(9,4,12,2,15,4,12,5,9,4);line(9,4,7,2,7,5,9,4)
+            # Jaws-inspired head-on silhouette: pointed snout, eyes and open mouth.
+            line(3,22,3,19,4,15,6,10,9,5,12,2,15,5,18,10,20,15,21,19,21,22,3,22)
+            oval(5,11,6.5,13,color);oval(17.5,11,19,13,color)
+            line(6,20,6,16,8,12,12,10,16,12,18,16,18,20,smooth=True)
+            line(5,22,7,19,10,17,12,16.5,14,17,17,19,19,22,smooth=True)
+            line(8,13,9,15,10,11.5);line(11,10.5,12,14,13,10.5);line(14,11.5,15,15,16,13)
+            line(8,18.5,8,16.5,10,17);line(11,16.8,12,15,13,16.8);line(14,17,16,16.5,16,18.5)
         self.create_text(p(48),h/2,anchor='w',text=self.title,fill=color,font=('Segoe UI',10,'bold' if self.selected else 'normal'),tags='label')
         if self.focus_get() is self and not self.selected:
             self.create_line(p(5),h-p(4),w-p(5),h-p(4),fill=palette['muted'],width=p(1),dash=(p(2),p(2)),tags='focus')
@@ -203,7 +243,7 @@ class Settings:
         dw,dh=self.win.winfo_screenwidth(),self.win.winfo_screenheight()
         w,h=min(self.px(1120),max(360,dw-80)),min(self.px(710),max(360,dh-100))
         self.win.geometry(f'{w}x{h}+{max(0,(dw-w)//2)}+{max(0,(dh-h)//2)}');self.win.minsize(min(w,self.px(720)),min(h,self.px(440)));self.win.protocol('WM_DELETE_WINDOW',self.close)
-        self.google_cancel=None;self.capture=None;self.note=tk.StringVar(value='Changes are saved automatically.')
+        self.google_cancel=None;self.pad_capture=None;self.pad_widgets={};self.pad_device=None;self.capture=None;self.note=tk.StringVar(value='Changes are saved automatically.')
         self.vars=[];self.value_refresh={};self.numeric_editors={};self.tabs={};self.canvases={};self.pages={};self.nav={};self.binding_widgets={};self.conflict_colors={};self.wheel_remainder=0;self.active_page=None;self.built_pages=set()
         self.wheel_tag='ProjectNDSSettingsWheel'+str(id(self))
         for sequence in ('<MouseWheel>','<Button-4>','<Button-5>'):self.win.bind_class(self.wheel_tag,sequence,self.scroll_content)
@@ -296,6 +336,7 @@ class Settings:
         st.configure('Toggle.TCheckbutton',background=p['card'],padding=self.px(3))
         st.map('Toggle.TCheckbutton',background=[('active',p['card'])])
     def show_page(self,title):
+        if title!='Controls':self.cancel_pad_record()
         if self.capture:self.capture=None;self.refresh_binding_conflicts()
         if self.active_page:self.pages[self.active_page].pack_forget()
         self.active_page=title;self.pages[title].pack(fill='both',expand=True)
@@ -370,6 +411,7 @@ class Settings:
         if units:canvas.yview_scroll(units,'units')
         return 'break'
     def close(self):
+        self.cancel_pad_record()
         if getattr(self,'google_cancel',None) is not None:self.google_cancel.set()
         for sequence in ('<MouseWheel>','<Button-4>','<Button-5>'):self.win.unbind_class(self.wheel_tag,sequence)
         self.win.unbind_class(self.wheel_tag,'<KeyPress>')
@@ -446,8 +488,8 @@ class Settings:
     def binding(self,f,group,name,value,row,col):
         ttk.Label(f,text=name,style='Card.TLabel').grid(row=row,column=col,sticky='w',padx=(0,self.px(7)),pady=self.px(3))
         outline=tk.Frame(f,bg=self.P['card'],borderwidth=0,highlightthickness=0)
-        b=ttk.Button(outline,text=value,style='Key.TButton',width=11);b.pack(fill='both',expand=True,padx=self.px(2),pady=self.px(2));b.configure(command=lambda:self.begin_capture(group,name,b));self.binding_widgets[(group,name)]=(outline,b)
-        outline.grid(row=row,column=col+1,sticky='ew',padx=(0,self.px(9)),pady=self.px(2))
+        b=ttk.Button(outline,text=value,style='Key.TButton',width=8);b.pack(padx=self.px(2),pady=self.px(2));b.configure(command=lambda:self.begin_capture(group,name,b));self.binding_widgets[(group,name)]=(outline,b)
+        outline.grid(row=row,column=col+1,sticky='e',padx=(0,self.px(9)),pady=self.px(2))
     def build_page(self,title):
         {'Audio':self.build_audio,'Controls':self.build_controls,'Display':self.build_display,'Emulation':self.build_emulation,'Appearance':self.build_appearance,'Core options':self.core_tab,'Cheats':self.cheat_tab}[title]()
     def build_audio(self):
@@ -473,15 +515,90 @@ class Settings:
             self.binding(ds,'keys',name,value,2+i//2,2*(i%2))
         hot=self.card(right,'Hotkeys','Emulator shortcuts and quick actions.')
         for i,(name,value) in enumerate(self.app.theme['hotkeys'].items()):self.binding(hot,'hotkeys',name,value,2+i,0)
-        slots=self.section('Controls','Save-state slot shortcuts','Choose a modifier for saving and loading, then edit the key for each of the ten slots. Slot shortcuts take priority over unmodified hotkeys.')
+        lower=ttk.Frame(self.tabs['Controls']);lower.pack(fill='x');lower.columnconfigure(0,weight=1);lower.columnconfigure(1,weight=1)
+        slot_column=ttk.Frame(lower);pad_column=ttk.Frame(lower)
+        slot_column.grid(row=0,column=0,sticky='nsew',padx=(0,self.px(8)));pad_column.grid(row=0,column=1,sticky='nsew')
+        self.slot_column=slot_column;self.pad_column=pad_column
+        def lower_layout(e):
+            narrow=e.width<self.px(520)
+            if getattr(self,'lower_narrow',None)==narrow:return
+            self.lower_narrow=narrow
+            slot_column.grid_configure(row=0,column=0,columnspan=2 if narrow else 1,padx=0 if narrow else (0,self.px(8)))
+            pad_column.grid_configure(row=1 if narrow else 0,column=0 if narrow else 1,columnspan=2 if narrow else 1)
+        lower.bind('<Configure>',lower_layout)
+        slots=self.card(slot_column,'Save-state slot shortcuts','Edit slot keys and save/load modifiers.')
         modifiers=('Shift','Ctrl','Alt','Shift+Ctrl','Shift+Alt','Ctrl+Alt')
         self.choice(slots,'Save modifier','slot_save_modifier',modifiers);self.choice(slots,'Load modifier','slot_load_modifier',modifiers)
         for name,value in self.app.theme['slot_keys'].items():self.binding(slots,'slot_keys',name,value,slots.grid_size()[1],0)
         self.refresh_binding_conflicts()
         ttk.Label(self.tabs['Controls'],text='Matching outlines indicate shared keys. All assigned actions run.',style='Muted.TLabel',wraplength=self.px(680)).pack(anchor='w',pady=(0,self.px(12)))
-        f=self.section('Controls','Controller mappings','Button index: -1 disables the mapping.')
+        f=self.card(pad_column,'Controller mappings','Select a physical button or click Record and press it.')
+        self.pad_device_var=tk.StringVar(value='No controller connected')
+        self.pad_device_box=ttk.Combobox(f,textvariable=self.pad_device_var,state='readonly',width=18)
+        self.pad_device_box.grid(row=f.grid_size()[1],column=0,columnspan=2,sticky='ew',pady=self.px(5))
+        self.pad_device_box.bind('<<ComboboxSelected>>',self.select_pad_device)
         for name,value in self.app.theme['pad_buttons'].items():
-            v=tk.StringVar(value=str(value));self.vars.append(v);self.track('pad_buttons',lambda n=name,var=v:var.set(str(self.app.theme['pad_buttons'][n])));w=ttk.Combobox(f,textvariable=v,values=tuple(range(-1,32)),state='readonly');w.bind('<<ComboboxSelected>>',lambda e,n=name,var=v:self.app.apply_binding('pad_buttons',n,int(var.get())));self.row(f,name,w)
+            box=ttk.Frame(f,style='Card.TFrame');v=tk.StringVar(value='');self.vars.append(v)
+            w=ttk.Combobox(box,textvariable=v,state='readonly',width=13);w.pack(side='left',fill='x',expand=True)
+            w.bind('<<ComboboxSelected>>',lambda e,n=name:self.choose_pad(n))
+            button=ttk.Button(box,text='Record',width=6,command=lambda n=name:self.begin_pad_record(n));button.pack(side='right',padx=(self.px(5),0))
+            self.pad_widgets[name]=(v,w,button);self.row(f,name,box)
+        self.track('pad_buttons',self.refresh_pad_labels);self.refresh_pad_devices()
+    def refresh_pad_devices(self):
+        if not hasattr(self,'pad_device_box'):return
+        info=getattr(self.app,'pad_info',{})
+        self.pad_device_options={f'{data["name"]} ({i})':i for i,data in info.items()}
+        self.pad_device_box.configure(values=tuple(self.pad_device_options))
+        if self.pad_device not in info:
+            self.cancel_pad_record();self.pad_device=next(iter(info),None)
+        self.pad_device_var.set(next((n for n,i in self.pad_device_options.items() if i==self.pad_device),'No controller connected'))
+        self.refresh_pad_labels()
+    def select_pad_device(self,event=None):
+        self.cancel_pad_record();self.pad_device=self.pad_device_options.get(self.pad_device_var.get());self.refresh_pad_labels()
+    def refresh_pad_labels(self):
+        info=getattr(self.app,'pad_info',{}).get(self.pad_device,{})
+        labels={-1:'Disabled',**info.get('labels',{})}
+        # Preserve existing raw assignments even if the controller is unplugged.
+        for value in self.app.theme['pad_buttons'].values():
+            if value not in labels:labels[value]='Button '+str(value) if isinstance(value,int) else str(value)
+        options={};self.pad_display={}
+        for value,label in labels.items():
+            if label in options:label+=f' ({value})'
+            options[label]=value;self.pad_display[value]=label
+        self.pad_options=options
+        for name,(v,w,button) in self.pad_widgets.items():
+            w.configure(values=tuple(options));v.set(self.pad_display.get(self.app.theme['pad_buttons'][name],'Disabled'))
+            button.configure(state='normal' if info else 'disabled',text='Cancel' if self.pad_capture is not None and self.pad_capture[0]==name else 'Record')
+    def choose_pad(self,name):
+        self.cancel_pad_record();value=self.pad_options.get(self.pad_widgets[name][0].get())
+        if value is not None:
+            try:self.app.apply_binding('pad_buttons',name,value);self.note.set('Controller binding saved: '+name)
+            except Exception as e:self.note.set(str(e))
+        self.refresh_pad_labels()
+    def begin_pad_record(self,name):
+        if self.pad_capture is not None and self.pad_capture[0]==name:self.cancel_pad_record();return
+        self.cancel_pad_record();self.capture=None;self.refresh_binding_conflicts()
+        if self.pad_device is None:return
+        import time
+        active=self.app.pad_active(self.pad_device)
+        self.pad_capture=(name,self.pad_device,active,time.monotonic()+15)
+        self.note.set('Press a controller button for DS '+name+' (Escape cancels).');self.refresh_pad_labels();self.win.focus_force()
+    def cancel_pad_record(self):
+        if self.pad_capture is not None:
+            self.pad_capture=None;self.refresh_pad_labels()
+    def poll_pad_record(self):
+        if self.pad_capture is None:return
+        import time
+        name,device,previous,deadline=self.pad_capture
+        if time.monotonic()>deadline:self.cancel_pad_record();self.note.set('Controller recording timed out.');return
+        current=self.app.pad_active(device);pressed=current-previous
+        if not pressed:self.pad_capture=(name,device,current,deadline);return
+        # Prefer physical buttons over simultaneous axis/hat reports.
+        value=sorted(pressed,key=lambda v:(not isinstance(v,int),str(v)))[0]
+        self.pad_capture=None
+        try:self.app.apply_binding('pad_buttons',name,value);self.note.set('Controller binding saved: '+name)
+        except Exception as e:self.note.set(str(e))
+        self.refresh_pad_labels()
     def build_display(self):
         f=self.section('Display','Screen arrangement','Choose how the two Nintendo DS screens are displayed.')
         self.choice(f,'Screen layout','layout',LAYOUTS);self.scale(f,'Screen gap (scaled pixels)','screen_gap',0,80);self.check(f,'Swap top / bottom screens','swap_screens')
@@ -652,9 +769,10 @@ class Settings:
                 outline.configure(background=self.conflict_colors.get(code,neutral))
                 if not self.capture or button is not self.capture[2]:button.configure(text=key.upper() if len(key)==1 or key.startswith('f') and key[1:].isdigit() else key)
     def begin_capture(self,group,name,widget):
-        self.capture=None;self.refresh_binding_conflicts()
+        self.cancel_pad_record();self.capture=None;self.refresh_binding_conflicts()
         self.capture=(group,name,widget);widget.configure(text='Press a key…');self.win.focus_force();self.note.set('Press a new key (Escape cancels).')
     def on_key(self,event):
+        if self.pad_capture is not None and event.keysym=='Escape':self.cancel_pad_record();return 'break'
         if not self.capture:return
         group,name,w=self.capture;self.capture=None
         if event.keysym!='Escape':
