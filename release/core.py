@@ -233,18 +233,24 @@ class Core:
     def resume_latest_state(self):
         slot=self.latest_state_slot()
         if slot is None:return None
+        self.resume_state(slot=slot)
+        return slot
+    def resume_state(self,slot=1,checkpoint=None):
         # melonDS may initialize its console on the first frame. Run that
         # frame without applying cheats or flushing battery-save memory.
         if not self.cheats_ready:
             self.audio.clear();self.lib.retro_run()
             if self.shutdown:raise RuntimeError('Core shut down during startup')
             self.cheats_ready=True
-        self.state(True,slot=slot)
+        if checkpoint is None:self.state(True,slot=slot)
+        else:self.state(True,checkpoint=checkpoint)
         self.audio.clear();self.frame=None
         self.last_save=time.monotonic()
-        return slot
-    def state(self,load=False,slot=1):
-        path=self.state_file(slot)
+    def update_checkpoint(self,token):
+        if not isinstance(token,str) or not re.fullmatch(r'[0-9a-f]{32}',token):raise ValueError('Invalid update checkpoint')
+        return self.statepath.with_name(self.statepath.stem+'.update-'+token+'.state')
+    def state(self,load=False,slot=1,checkpoint=None):
+        path=self.state_file(slot) if checkpoint is None else self.update_checkpoint(checkpoint)
         if load:
             if not 0<path.stat().st_size<=256*1024*1024:raise RuntimeError('Invalid save state size')
             data=path.read_bytes();buf=C.create_string_buffer(data)
