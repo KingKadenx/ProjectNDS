@@ -96,6 +96,11 @@ try:
         speed_out,begin_speed,finish_speed,_=win.numeric_editors['fast_speed']
         speed_slider=next(w for w in speed_out.master.winfo_children() if isinstance(w,RoundedSlider))
         assert speed_slider.hi==10
+        assert speed_slider.step==.1
+        speed_slider.choose(2.34)
+        assert theme['fast_speed']==2.3 and speed_out.get()=='2.3×'
+        speed_slider.choose(2.36)
+        assert theme['fast_speed']==2.4 and speed_out.get()=='2.4×'
         speed_slider.choose(10)
         assert theme['fast_speed']==10 and speed_out.get()=='10×'
         begin_speed();speed_out.delete(0,'end');speed_out.insert(0,'7.5×');finish_speed()
