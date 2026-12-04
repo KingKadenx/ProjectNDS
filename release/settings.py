@@ -8,7 +8,7 @@ from core import normalize_cheat,GoogleDrive,GOOGLE_BUNDLED_CLIENT
 
 DEFAULTS={
  'volume':.7,'muted':False,'mute_unfocused':True,'pause_unfocused':False,
- 'speed':1.,'fast_speed':2.,'audio_fast':True,'audio_fast_migrated':False,'screen_gap':8,'screen_filter':'nearest',
+ 'speed':1.,'fast_speed':2.,'audio_fast':True,'audio_fast_migrated':False,'screen_gap':8,'screen_filter':'sharp','screen_filter_migrated':False,
  'layout':'vertical','swap_screens':False,'integer_scale':False,'show_status':True,'ui_scale':'Auto','hidpi_initialized':False,'auto_update':True,'reopen_last_rom':True,'resume_last_state':True,'last_rom':'','cloud_enabled':False,'cloud_folder':'',
  'window_width':900,'window_height':800,'window_position':None,'start_fullscreen':False,'custom_layout':None,'state_slot':1,'gamepad':True,
  'pad_buttons':{'A':0,'B':1,'X':2,'Y':3,'L':4,'R':5,'Select':6,'Start':7},
@@ -38,6 +38,10 @@ def read_config(root):
         else:cfg[k]=v
     if not cfg.get('audio_fast_migrated'):
         cfg['audio_fast']=True;cfg['audio_fast_migrated']=True
+    if not cfg.get('screen_filter_migrated'):
+        if cfg.get('screen_filter')=='nearest':cfg['screen_filter']='sharp'
+        cfg['screen_filter_migrated']=True
+    if cfg.get('screen_filter') not in ('sharp','nearest','linear'):cfg['screen_filter']='sharp'
     cfg['start_fullscreen']=cfg.get('start_fullscreen') is True
     pos=cfg.get('window_position')
     cfg['window_position']=list(pos) if isinstance(pos,(list,tuple)) and len(pos)==2 and all(type(x) is int and abs(x)<100000 for x in pos) else None
@@ -642,8 +646,8 @@ class Settings:
     def build_display(self):
         f=self.section('Display','Screen arrangement','Choose a preset or right-click Layout in the game window to edit both screens independently. Custom layout uses its own screen positions and sizes.')
         self.choice(f,'Screen layout','layout',LAYOUTS);self.scale(f,'Screen gap (scaled pixels)','screen_gap',0,80);self.check(f,'Swap top / bottom screens','swap_screens')
-        f=self.section('Display','Image and interface','Use nearest-neighbor and integer scaling for crisp pixels.')
-        self.choice(f,'Interface scale (reopen Settings to resize)','ui_scale',('Auto','75%','100%','125%','150%','175%','200%','225%','250%','300%'));self.choice(f,'Image filter','screen_filter',('nearest','linear'));self.check(f,'Integer scaling','integer_scale');self.check(f,'Show status footer','show_status')
+        f=self.section('Display','Image and interface','Sharp: crisp pixels with smoother fractional scaling. Nearest: raw pixels. Linear: softer image.')
+        self.choice(f,'Interface scale (reopen Settings to resize)','ui_scale',('Auto','75%','100%','125%','150%','175%','200%','225%','250%','300%'));self.choice(f,'Image filter','screen_filter',('sharp','nearest','linear'));self.check(f,'Integer scaling','integer_scale');self.check(f,'Show status footer','show_status')
         f=self.section('Display','Window size')
         self.scale(f,'Window width','window_width',480,3840,20);self.scale(f,'Window height','window_height',420,2160,20);self.row(f,'Fullscreen',ttk.Button(f,text='Toggle fullscreen',command=self.app.toggle_full))
     def build_emulation(self):
