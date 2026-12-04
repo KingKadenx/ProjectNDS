@@ -18,6 +18,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Install headless UI test dependencies
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq python3-tk xvfb xauth
+      - name: Test settings and startup updater
+        run: xvfb-run -a /usr/bin/python3 .github/tests/smoke.py
       - name: Validate and build update manifest
         id: build
         shell: bash
