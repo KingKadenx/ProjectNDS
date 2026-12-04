@@ -337,13 +337,13 @@ with tempfile.TemporaryDirectory() as d:
     for method in window_methods:setattr(app,method.name,ns_window[method.name].__get__(app))
     app.remember_window_size()
     assert app.window_save_due is not None and not writes
-    position[0]=[0,0];app.remember_window_size(flush=True)
+    app.remember_window_size(flush=True)
     assert read_config(path)['window_width']==1234 and read_config(path)['window_position']==[-7,0] and read_config(path)['window_height']==876
     assert read_config(path)['window_position']==[-7,0]
     app.toggle_full()
     assert app.full and size[0]==(3840,2160) and read_config(path)['start_fullscreen']
-    app.remember_window_size(flush=True)
-    assert read_config(path)['window_width']==1234
+    position[0]=[0,0];app.remember_window_size(flush=True)
+    assert read_config(path)['window_width']==1234 and read_config(path)['window_position']==[-7,0]
     app.set_fullscreen(False,persist=False)
     assert size[0]==(1234,876) and read_config(path)['start_fullscreen'] and moves[-1]==[-7,0]
     position[0]=[-7,0]
