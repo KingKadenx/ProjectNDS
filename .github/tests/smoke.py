@@ -12,7 +12,7 @@ release=Path(__file__).resolve().parents[2]/'release'
 sys.path.insert(0,str(release))
 # Settings needs only pygame's key-name lookup for this UI test.
 sys.modules['pygame']=SimpleNamespace(key=SimpleNamespace(key_code=lambda k:k.lower()))
-from settings import DEFAULTS, Settings, section_defaults, RoundedSlider, pad_labels, pad_pressed, speed_fraction, speed_from_fraction
+from settings import DEFAULTS, Settings, section_defaults, RoundedSlider, pad_labels, pad_pressed, speed_fraction, speed_from_fraction, display_version
 from core import Core, normalize_cheat, validate_cheats
 
 root=tk.Tk()
@@ -451,12 +451,17 @@ def test_settings_page_and_title():
         assert read_config(root_path)['last_settings_page']=='Audio'
         captions=[]
         method=next(n for n in app_class.body if isinstance(n,ast.FunctionDef) and n.name=='update_title')
-        ns={'ROOT':root_path,'pg':SimpleNamespace(display=SimpleNamespace(set_caption=captions.append))}
+        ns={'ROOT':root_path,'pg':SimpleNamespace(display=SimpleNamespace(set_caption=captions.append)),'display_version':display_version}
         exec(compile(ast.Module(body=[method],type_ignores=[]),'window-title-test','exec'),ns)
         app=SimpleNamespace(theme={'title':'Custom NDS'})
         (root_path/'VERSION').write_text('0.2.99\n')
         ns['update_title'](app)
         assert captions[-1]=='Custom NDS — v0.2.99' and app.theme['title']=='Custom NDS'
+        (root_path/'VERSION').write_text('1.0.0\n')
+        ns['update_title'](app)
+        assert captions[-1]=='Custom NDS — v1.0'
+        assert display_version('1.1.0')=='1.1' and display_version('1.9.0')=='1.9' and display_version('2.0.0')=='2.0'
+        assert display_version('1.1.1')=='1.1.1' and display_version('0.2.29')=='0.2.29'
         (root_path/'VERSION').unlink()
         ns['update_title'](app)
         assert captions[-1]=='Custom NDS'
@@ -512,7 +517,7 @@ with tempfile.TemporaryDirectory() as d:
         return True
     ns_update={'Path':Path,'ROOT':root_path,'time':time,'pg':SimpleNamespace(event=SimpleNamespace(pump=lambda:None)),
         '_ensure_update_lock':lambda r:True,'_find_update':lambda r:available[0],
-        '_apply_available_update':apply_update}
+        '_apply_available_update':apply_update,'display_version':display_version}
     exec(compile(ast.Module(body=[update],type_ignores=[]),'update-test','exec'),ns_update)
     core=SimpleNamespace(update_checkpoint=lambda t:checkpoint,state=lambda **kw:checkpoint.write_bytes(b'checkpoint'))
     app=SimpleNamespace(update_busy=False,paused=False,fast=True,full=True,running=True,restart_args=None,
@@ -522,7 +527,7 @@ with tempfile.TemporaryDirectory() as d:
     available[0]=('fail',{},'')
     ns_update['update_now'](app)
     assert app.running and not app.paused and not checkpoint.exists() and app.restart_args is None
-    available[0]=('0.2.12',{},'')
+    available[0]=('1.0.0',{},'')
     ns_update['update_now'](app)
     assert not app.running and checkpoint.exists() and app.restart_args[0]=='--after-update'
     assert app.restart_args[1]==str(app.rom) and app.restart_args[3:]==['0','1','1']
@@ -609,18 +614,19 @@ startup=source.split("if __name__=='__main__' and os.environ.get('PROJECTNDS_STA
 ns={}
 exec(compile(startup,'startup-test','exec'),ns)
 assert ns['_version_tuple']('0.2.10')>ns['_version_tuple']('0.2.9')
+assert ns['_version_tuple']('0.2.29')<ns['_version_tuple']('1.0.0')<ns['_version_tuple']('1.1.0')<ns['_version_tuple']('1.9.0')<ns['_version_tuple']('2.0.0')
 files=ns['_UPDATE_FILES'];install=ns['_install_update']
 with tempfile.TemporaryDirectory() as d:
     path=Path(d)
     old={n:(release/n).read_bytes() for n in files}
-    old['VERSION']=b'0.2.3\n'
+    old['VERSION']=b'0.2.29\n'
     for name,data in old.items():(path/name).write_bytes(data)
     (path/'theme.json').write_text('{"auto_update":true}')
     (path/'saves').mkdir();(path/'saves'/'test.sav').write_bytes(b'pokemon')
-    new=dict(old);new['VERSION']=b'0.2.4\n';new['settings.py']+=b'\n# smoke test\n'
-    manifest={'version':'0.2.4','files':{k:hashlib.sha256(v).hexdigest() for k,v in new.items()}}
+    new=dict(old);new['VERSION']=b'1.0.0\n';new['settings.py']+=b'\n# smoke test\n'
+    manifest={'version':'1.0.0','files':{k:hashlib.sha256(v).hexdigest() for k,v in new.items()}}
     bad=dict(new);bad['settings.py']=b'bad checksum'
-    try:install(path,'0.2.4',manifest,lambda n,limit:bad[n])
+    try:install(path,'1.0.0',manifest,lambda n,limit:bad[n])
     except ValueError:pass
     else:raise AssertionError('Bad checksum was accepted')
     assert (path/'VERSION').read_bytes()==old['VERSION']
@@ -628,7 +634,7 @@ with tempfile.TemporaryDirectory() as d:
     downloads=[]
     def fetch(name,limit):
         downloads.append(name);return new[name]
-    assert install(path,'0.2.4',manifest,fetch)
+    assert install(path,'1.0.0',manifest,fetch)
     assert set(downloads)=={'settings.py','VERSION'}
     assert (path/'VERSION').read_bytes()==new['VERSION']
     assert (path/'settings.py').read_bytes()==new['settings.py']
