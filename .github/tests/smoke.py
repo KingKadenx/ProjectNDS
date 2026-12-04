@@ -12,7 +12,7 @@ release=Path(__file__).resolve().parents[2]/'release'
 sys.path.insert(0,str(release))
 # Settings needs only pygame's key-name lookup for this UI test.
 sys.modules['pygame']=SimpleNamespace(key=SimpleNamespace(key_code=lambda k:k.lower()))
-from settings import DEFAULTS, Settings, section_defaults, RoundedSlider, pad_labels, pad_pressed, speed_fraction, speed_from_fraction, display_version
+from settings import DEFAULTS, Settings, section_defaults, RoundedSlider, pad_labels, pad_pressed, speed_fraction, speed_from_fraction, display_version, pad_stick, pad_stylus_pressed, pad_semantic_binding
 from core import Core, normalize_cheat, validate_cheats
 
 root=tk.Tk()
@@ -44,6 +44,8 @@ try:
         assert theme['slot_save_modifier']=='Shift' and theme['slot_load_modifier']=='Ctrl'
         assert win.slot_column.master is win.pad_column.master
         assert win.pad_widgets['A'][2].instate(['disabled'])
+        assert win.pad_widgets['Stylus tap'][0].get()=='R3 (automatic)'
+        assert 'stylus_speed' in win.numeric_editors and 'stylus_deadzone' in win.numeric_editors
         app.pad_info={7:{'name':'DualSense Wireless Controller','labels':pad_labels('DualSense Wireless Controller',{'a':'b1','b':'b2','x':'b0','rightshoulder':'b5','lefttrigger':'a4'},8)}}
         win.refresh_pad_devices()
         assert win.pad_widgets['A'][0].get()=='Square'
@@ -466,6 +468,57 @@ def test_settings_page_and_title():
         ns['update_title'](app)
         assert captions[-1]=='Custom NDS'
 test_settings_page_and_title()
+# Virtual stylus: SDL mapping, stick independence, radial dead zone,
+# real-time cursor movement and accurate touch after a rotated layout.
+def test_virtual_stylus():
+    axes=[.75,-.6,.1,-.2,.9,-.8]
+    mapping={'leftx':'a0','lefty':'a1','rightx':'a4','righty':'a5~','rightstick':'b9','dpup':'b10'}
+    pressed={9,10}
+    joy=SimpleNamespace(get_numaxes=lambda:len(axes),get_axis=lambda i:axes[i],get_numbuttons=lambda:12,get_button=lambda i:i in pressed,get_numhats=lambda:0)
+    assert pad_stick(joy,mapping,'left')==(.75,-.6)
+    assert pad_stick(joy,mapping,'right')==(.9,.8)
+    assert pad_stick(joy,{},'right')==(0.,0.) # unknown six-axis pads: no trigger guessing
+    assert pad_stylus_pressed(joy,mapping,'auto-r3')
+    assert not pad_stylus_pressed(joy,mapping,-1)
+    assert pad_semantic_binding('b10')==10 and pad_semantic_binding('h0.4')=='h0.4'
+    assert pad_semantic_binding('-a3~')=='a3+'
+    helpers=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name in ('layout_local','layout_world','stylus_velocity','stylus_move','stylus_touch','stylus_screen_position')]
+    ns={}
+    exec(compile(ast.Module(body=helpers,type_ignores=[]),'virtual-stylus-test','exec'),ns)
+    velocity=ns['stylus_velocity'];move=ns['stylus_move'];touch=ns['stylus_touch'];screen_position=ns['stylus_screen_position']
+    assert velocity(.1,.1,.18)==(0.,0.)
+    assert velocity(1,0,.18)==(1.,0.)
+    assert abs(math.hypot(*velocity(1,1,.18))-1)<1e-8
+    assert 0<velocity(.4,0,.18)[0]<.4
+    position=move((.5,.5),(1.,0.),255,.1)
+    assert abs(position[0]-.6)<1e-8 and position[1]==.5
+    assert move((.99,.01),(1.,-1.),300,.2)==(1.,0.)
+    # Right stick always moves visually right, even when DS screen is rotated.
+    geometry=(300,200,256,192,90)
+    before=screen_position(geometry,(.5,.5))
+    after=screen_position(geometry,move((.5,.5),(1.,0.),200,.1,90))
+    assert after[0]>before[0] and after[1]==before[1]
+    assert touch((0,0))==(-32767,0,True) and touch((1,1))==(32767,32767,True)
+    # Exercise actual app controller polling, independent of mouse and keyboard.
+    clock=[10.]
+    ids={name:i for i,name in enumerate(('Up','Down','Left','Right','A'))}
+    methods=[n for n in app_class.body if isinstance(n,ast.FunctionDef) and n.name in ('controller_input','stylus_geometry','update_stylus')]
+    ns.update({'time':SimpleNamespace(monotonic=lambda:clock[0]),'pg':SimpleNamespace(error=RuntimeError,key=SimpleNamespace(get_focused=lambda:True)),
+        'IDS':ids,'pad_pressed':pad_pressed,'pad_stick':pad_stick,'pad_semantic_binding':pad_semantic_binding,'pad_stylus_pressed':pad_stylus_pressed})
+    exec(compile(ast.Module(body=methods,type_ignores=[]),'stylus-poll-test','exec'),ns)
+    app=SimpleNamespace(theme=copy.deepcopy(DEFAULTS),settings=None,core=object(),frame=object(),layout='custom',layout_edit=False,
+        speed_popup=False,restoring=False,paused=False,custom_geometry=[geometry,geometry],touch_rect=None,joys={1:joy},pad_info={1:{'mapping':mapping}},
+        stylus_clock=10.,stylus_position=(.5,.5),stylus_visible=False,stylus_down=False,stylus_pending=False,stylus_device=None)
+    for method in methods:setattr(app,method.name,ns[method.name].__get__(app))
+    buttons=app.controller_input()
+    assert ids['Right'] in buttons and ids['Up'] in buttons and ids['Down'] not in buttons
+    clock[0]+=.02;app.update_stylus()
+    assert app.stylus_visible and app.stylus_down and app.stylus_pending and app.stylus_position!=(.5,.5)
+    app.stylus_pending=False;pressed.clear();clock[0]+=.02;app.update_stylus()
+    assert not app.stylus_down and not app.stylus_pending
+    app.layout_edit=True;pressed.add(9);app.update_stylus()
+    assert not app.stylus_down and not app.stylus_pending
+test_virtual_stylus()
 # Main toolbar is centered row by row and preserves every button when wrapped.
 toolbar=next(n for n in app_class.body if isinstance(n,ast.FunctionDef) and n.name=='toolbar_rows')
 ns_toolbar={}
