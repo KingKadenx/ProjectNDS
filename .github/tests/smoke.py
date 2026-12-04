@@ -36,7 +36,10 @@ try:
         app.ui_factor=scale
         win=Settings(app);app.settings=win;root.update()
         assert len(win.pages)==7
-        assert len(win.binding_widgets)==len(theme['keys'])+len(theme['hotkeys'])
+        assert win.built_pages=={'Audio'} and not win.binding_widgets
+        win.show_page('Controls');root.update()
+        assert len(win.binding_widgets)==len(theme['keys'])+len(theme['hotkeys'])+len(theme['slot_keys'])
+        assert theme['slot_save_modifier']=='Shift' and theme['slot_load_modifier']=='Ctrl'
         for page in win.pages:
             win.show_page(page);root.update()
             assert sum(item.selected for item in win.nav.values())==1
@@ -90,22 +93,23 @@ try:
 
         assert all(theme[k]==v for k,v in before.items() if k not in section_defaults('Audio'))
         win.restore_defaults('Controls')
-        assert theme['keys']==DEFAULTS['keys'] and theme['hotkeys']==DEFAULTS['hotkeys']
+        assert theme['keys']==DEFAULTS['keys'] and theme['hotkeys']==DEFAULTS['hotkeys'] and theme['slot_keys']==DEFAULTS['slot_keys']
         assert not win.conflict_colors
         win.show_page('Emulation');root.update()
         speed_out,begin_speed,finish_speed,_=win.numeric_editors['fast_speed']
         speed_slider=next(w for w in speed_out.master.winfo_children() if isinstance(w,RoundedSlider))
-        assert speed_slider.hi==10
+        assert 'speed' not in win.numeric_editors
+        assert speed_slider.hi==50
         assert speed_slider.step==.1
         speed_slider.choose(2.34)
         assert theme['fast_speed']==2.3 and speed_out.get()=='2.3×'
         speed_slider.choose(2.36)
         assert theme['fast_speed']==2.4 and speed_out.get()=='2.4×'
-        speed_slider.choose(10)
-        assert theme['fast_speed']==10 and speed_out.get()=='10×'
+        speed_slider.choose(50)
+        assert theme['fast_speed']==50 and speed_out.get()=='50×'
         begin_speed();speed_out.delete(0,'end');speed_out.insert(0,'7.5×');finish_speed()
         assert theme['fast_speed']==7.5 and speed_out.get()=='7.5×'
-        begin_speed();speed_out.delete(0,'end');speed_out.insert(0,'11');finish_speed()
+        begin_speed();speed_out.delete(0,'end');speed_out.insert(0,'51');finish_speed()
         assert theme['fast_speed']==7.5
         win.show_page('Display');root.update()
         out,begin,finish,cancel=win.numeric_editors['window_width']
@@ -348,30 +352,46 @@ with tempfile.TemporaryDirectory() as d, ThreadPoolExecutor(max_workers=1) as di
     main=threading.get_ident();calls=[];messages=[];cloud_block=threading.Event()
     def native(slot):
         assert threading.get_ident()!=main
-        assert app.paused
+        assert app.restoring
         calls.append(slot)
     def cloud(*args):
         calls.append('cloud');target.write_bytes(b'remote');return 'downloaded'
-    app=SimpleNamespace(job=None,paused=False,sound=None,core=SimpleNamespace(state_file=lambda slot:target,resume_state=native),
+    app=SimpleNamespace(job=None,paused=False,restoring=False,sound=None,core=SimpleNamespace(state_file=lambda slot:target,resume_state=native),
         disk=disk,io=io,pending=[],theme={'state_slot':1,'cloud_enabled':True},frame='old',last_frame_obj='old',scaled_cache={},msg=messages.append,cloud_work=cloud)
     for name in ('begin_state_restore','load_state_async','submit_job','poll_jobs'):
         setattr(app,name,ns_restore[name].__get__(app))
     blocker=io.submit(cloud_block.wait)
     try:
         app.load_state_async()
-        assert app.paused
+        assert app.restoring and not app.paused
         app.job[0].result(timeout=2);app.poll_jobs()
-        assert calls==[1] and not app.paused and app.job is None
+        assert calls==[1] and not app.paused and not app.restoring and app.job is None
     finally:cloud_block.set()
     blocker.result(timeout=2)
     target.unlink();app.load_state_async();app.job[0].result(timeout=2);app.poll_jobs()
-    assert app.job is not None and app.paused
+    assert app.job is not None and app.restoring and not app.paused
     app.job[0].result(timeout=2);app.poll_jobs()
-    assert calls==[1,'cloud',1] and not app.paused
+    assert calls==[1,'cloud',1] and not app.paused and not app.restoring
+    app.paused=True;app.load_state_async();assert app.paused and app.restoring
+    app.job[0].result(timeout=2);app.poll_jobs()
+    assert app.paused and not app.restoring
+    app.paused=False
     def broken(slot):raise RuntimeError('bad state')
     app.core.resume_state=broken
     app.load_state_async();app.job[0].result(timeout=2);app.poll_jobs()
-    assert not app.paused and 'bad state' in messages[-1]
+    assert not app.paused and not app.restoring and 'bad state' in messages[-1]
+# Modifier-aware slot bindings must never also trigger plain F1/F2 actions.
+hotkey=next(n for n in app_class.body if isinstance(n,ast.FunctionDef) and n.name=='dispatch_hotkeys')
+ns_keys={'pg':SimpleNamespace(KMOD_SHIFT=1,KMOD_CTRL=2,KMOD_ALT=4)}
+exec(compile(ast.Module(body=[hotkey],type_ignores=[]),'slot-key-test','exec'),ns_keys)
+calls=[]
+app=SimpleNamespace(core=object(),job=None,slot_hotkeys={'f1':1,'f2':2},hotkeys={'f1':['Open'],'f2':['Settings']},
+    theme={'slot_save_modifier':'Shift','slot_load_modifier':'Ctrl'},apply_setting=lambda k,v:calls.append((k,v)),action=calls.append)
+dispatch=ns_keys['dispatch_hotkeys'].__get__(app)
+dispatch('f1',1);dispatch('f2',2);dispatch('f1',0);dispatch('f2',4)
+assert calls==[('state_slot',1),'Save state',('state_slot',2),'Load state','Open']
+calls.clear();app.theme['slot_save_modifier']='Alt';dispatch('f2',4)
+assert calls==[('state_slot',2),'Save state']
 startup=source.split("if __name__=='__main__' and os.environ.get('PROJECTNDS_STARTUP_CHECKED')",1)[0]
 ns={}
 exec(compile(startup,'startup-test','exec'),ns)
