@@ -163,7 +163,7 @@ import pygame as pg
 import numpy as np
 from core import Core,GoogleDrive,atomic
 from concurrent.futures import ThreadPoolExecutor
-from settings import Settings,read_config,save_config,core_locked,LAYOUTS,section_defaults,speed_fraction,speed_from_fraction,pad_labels,pad_pressed
+from settings import Settings,read_config,save_config,core_locked,LAYOUTS,section_defaults,speed_fraction,speed_from_fraction,pad_labels,pad_pressed,validate_custom_layout
 ROOT=Path(__file__).resolve().parent
 IDS={'B':0,'Y':1,'Select':2,'Start':3,'Up':4,'Down':5,'Left':6,'Right':7,'A':8,'X':9,'L':10,'R':11}
 
@@ -240,6 +240,74 @@ class Audio:
         self.buffer.clear();self.phase=0.;self.primed=False
         if self.enabled:self.channel.stop()
 
+def window_position():
+    # Use the outer window's native coordinates on Windows, rather than
+    # confusing client origin with the invisible resize border.
+    try:
+        if sys.platform=='win32':
+            import ctypes as C
+            from ctypes import wintypes as W
+            hwnd=pg.display.get_wm_info()['window'];rect=W.RECT()
+            fn=C.windll.user32.GetWindowRect;fn.argtypes=[W.HWND,C.POINTER(W.RECT)];fn.restype=W.BOOL
+            if fn(hwnd,C.byref(rect)) and rect.left>-30000 and rect.top>-30000:return [rect.left,rect.top]
+        else:
+            from pygame._sdl2.video import Window
+            return list(Window.from_display_module().position)
+    except Exception:pass
+    return None
+
+def restore_window_position(position):
+    if not position:return
+    try:
+        if sys.platform=='win32':
+            import ctypes as C
+            from ctypes import wintypes as W
+            user=C.windll.user32;hwnd=pg.display.get_wm_info()['window'];x,y=position
+            get=user.GetWindowRect;get.argtypes=[W.HWND,C.POINTER(W.RECT)];get.restype=W.BOOL
+            rect=W.RECT()
+            if not get(hwnd,C.byref(rect)):return
+            target=W.RECT(x,y,x+rect.right-rect.left,y+rect.bottom-rect.top)
+            monitor=user.MonitorFromRect;monitor.argtypes=[C.POINTER(W.RECT),W.DWORD];monitor.restype=W.HMONITOR
+            if not monitor(C.byref(target),0):return
+            move=user.SetWindowPos;move.argtypes=[W.HWND,W.HWND,C.c_int,C.c_int,C.c_int,C.c_int,W.UINT];move.restype=W.BOOL
+            move(hwnd,None,x,y,0,0,0x0001|0x0004|0x0010)
+        else:
+            from pygame._sdl2.video import Window
+            Window.from_display_module().position=tuple(position)
+    except Exception:pass
+
+def layout_local(dx,dy,angle):
+    import math
+    a=math.radians(angle);c=math.cos(a);s=math.sin(a)
+    return c*dx-s*dy,s*dx+c*dy
+
+def layout_world(x,y,angle):
+    return layout_local(x,y,-angle)
+
+def layout_fit(item,area):
+    # Positions are fractions of the game area. Dimensions use one common
+    # scale, so aspect ratios survive changes in window shape.
+    import math
+    x,y,w,h,angle=item;unit=max(1,min(area.w,area.h))
+    w=max(1,w*unit);h=max(1,h*unit)
+    c=abs(math.cos(math.radians(angle)));s=abs(math.sin(math.radians(angle)))
+    bw=c*w+s*h;bh=s*w+c*h
+    factor=min(1.,area.w/max(1,bw),area.h/max(1,bh))
+    w*=factor;h*=factor;bw*=factor;bh*=factor
+    cx=max(area.left+bw/2,min(area.right-bw/2,area.left+x*area.w))
+    cy=max(area.top+bh/2,min(area.bottom-bh/2,area.top+y*area.h))
+    return cx,cy,w,h,angle
+
+def layout_encode(geometry,area):
+    cx,cy,w,h,angle=geometry;unit=max(1,min(area.w,area.h))
+    return [(cx-area.left)/max(1,area.w),(cy-area.top)/max(1,area.h),w/unit,h/unit,angle%360]
+
+def layout_uv(geometry,pos):
+    cx,cy,w,h,a=geometry
+    dx,dy=layout_local(pos[0]-cx,pos[1]-cy,a)
+    u=dx/max(1,w)+.5;v=dy/max(1,h)+.5
+    return (u,v) if 0<=u<=1 and 0<=v<=1 else None
+
 class App:
     def __init__(self):
         if sys.platform=='win32':
@@ -269,12 +337,14 @@ class App:
         except pg.error:
             self.full=False;self.theme['start_fullscreen']=False
             self.screen=pg.display.set_mode((min(900,dw),min(800,dh)),pg.RESIZABLE)
+        if not self.full:restore_window_position(self.theme.get('window_position'))
         self.remember_window_size(flush=True)
         self.ui_factor=0;self.refresh_ui()
         self.core=None;self.sound=None;self.rom=None;self.paused=False;self.fast=False;self.running=True;self.layout=self.theme['layout'];self.frame=None;self.rects=[];self.touch_rect=None;self.next_frame=0.;self.notice='Open an .nds ROM to begin';self.notice_until=0;self.last_frame_obj=None;self.last_message_count=0
         self.clock=pg.time.Clock()
         self.tk=tk.Tk();self.tk.withdraw();self.tk.attributes('-topmost',True)
         self.update_busy=False;self.restart_args=None;self.restoring=False;self.speed_popup=False;self.speed_drag=False;self.speed_edit=None;self.speed_mouse_block=False
+        self.layout_edit=False;self.layout_draft=None;self.layout_selected=0;self.layout_drag=None;self.layout_mouse_block=False;self.layout_area=None;self.preset_rects={};self.custom_geometry=[];self.layout_done_rect=None;self.layout_reset_rect=None;self.layout_cancel_rect=None
         self.io=ThreadPoolExecutor(max_workers=1,thread_name_prefix='NDS-cloud');self.disk=ThreadPoolExecutor(max_workers=1,thread_name_prefix='NDS-save');self.job=None;self.pending=[];self.ui_cache_key=None;self.text_cache={};self.scaled_cache={}
         self.settings=None;self.joys={};self.pad_info={};pg.joystick.init();self.update_title();self.sync_joysticks()
     def px(self,n):return max(1,round(n*self.ui_factor)) if n>0 else round(n*self.ui_factor)
@@ -347,7 +417,10 @@ class App:
             if value==self.theme[other]:self.theme[other]=self.theme[key]
         if key=='fast_speed':value=round(max(1.,min(50.,float(value))),1)
         self.theme[key]=value
-        if key=='layout':self.layout=value
+        if key=='layout':
+            if value=='custom' and self.theme.get('custom_layout') is None:
+                self.theme['layout']='vertical';self.layout='vertical';self.begin_layout_edit();return
+            self.layout=value
         if key in ('window_width','window_height') and not self.full:self.screen=pg.display.set_mode((self.theme['window_width'],self.theme['window_height']),pg.RESIZABLE)
         if key=='volume' and self.sound:self.sound.set_volume(value)
         if key in ('speed','fast_speed'):self.next_frame=time.monotonic()
@@ -669,6 +742,9 @@ class App:
         # Only windowed sizes are persisted; fullscreen resolution must never
         # replace the dimensions used to return to windowed mode.
         if not self.full:
+            pos=window_position()
+            if pos is not None and pos!=self.theme.get('window_position'):
+                self.theme['window_position']=pos;self.window_save_due=time.monotonic()+.35
             w,h=pg.display.get_window_size()
             if w>1 and h>1 and (w,h)!=(self.theme['window_width'],self.theme['window_height']):
                 self.theme['window_width']=w;self.theme['window_height']=h
@@ -686,6 +762,7 @@ class App:
             size=(0,0) if enabled else (self.theme['window_width'],self.theme['window_height'])
             self.screen=pg.display.set_mode(size,pg.FULLSCREEN if enabled else pg.RESIZABLE)
             self.full=enabled
+            if not enabled:restore_window_position(self.theme.get('window_position'))
         if persist:
             self.theme['start_fullscreen']=self.full
             self.remember_window_size(flush=True)
@@ -698,7 +775,9 @@ class App:
             elif name=='Pause' and self.core:
                 self.paused=not self.paused;self.next_frame=time.monotonic()
                 if self.sound:self.sound.clear()
-            elif name=='Layout':self.apply_setting('layout',LAYOUTS[(LAYOUTS.index(self.layout)+1)%len(LAYOUTS)])
+            elif name=='Layout':
+                layouts=LAYOUTS if self.theme.get('custom_layout') else LAYOUTS[:-1]
+                self.apply_setting('layout',layouts[(layouts.index(self.layout)+1)%len(layouts)])
             elif name=='Settings':
                 if self.settings:self.settings.win.lift();self.settings.win.focus_force()
                 else:self.settings=Settings(self)
@@ -738,11 +817,12 @@ class App:
         p=self.px;w=self.button_width(name);r=pg.Rect(x,y,w,p(31));pg.draw.rect(self.screen,self.theme['panel'],r,border_radius=p(6))
         if name=='Speed':
             if self.fast:pg.draw.rect(self.screen,'#2785DE',r,p(2),border_radius=p(6))
+        elif name=='Layout' and self.layout_edit:pg.draw.rect(self.screen,'#2785DE',r,p(2),border_radius=p(6))
         elif r.collidepoint(pg.mouse.get_pos()):pg.draw.rect(self.screen,self.theme['accent'],r,p(1),border_radius=p(6))
         self.text(label,(x+p(11),y+(r.h-self.small.get_height())//2),self.small);self.rects.append((r,name));return w
     def draw(self):
         self.refresh_ui();p=self.px
-        W,H=self.screen.get_size();self.screen.fill(self.theme['background']);self.rects=[];self.touch_rect=None
+        W,H=self.screen.get_size();self.screen.fill(self.theme['background']);self.rects=[];self.touch_rect=None;self.preset_rects={};self.custom_geometry=[]
         self.text(self.theme['title'],(p(18),p(12)),self.large);self.text(self.theme['subtitle'],(p(18),p(44)),self.small,'muted_color')
         y=p(70)
         for index,(row,total) in enumerate(self.toolbar_rows(W)):
@@ -750,7 +830,10 @@ class App:
             for name,w in row:
                 self.button(name,x,y);x+=w+p(6)
         area=pg.Rect(p(18),y+p(45),max(1,W-p(36)),max(1,H-y-p(100 if self.theme['show_status'] else 55)));gap=min(max(0,p(int(self.theme['screen_gap']))),max(0,min(area.w,area.h)-2))
-        if self.frame:
+        self.layout_area=area.copy()
+        if (self.layout_edit or self.layout=='custom') and (self.frame is None or abs(self.frame.get_width()/self.frame.get_height()-2/3)<.04 and self.frame.get_height()%2==0):
+            self.draw_custom_layout(area)
+        elif self.frame:
             src=self.frame;sw,sh=src.get_size()
             # Default melonDS DS layout is both screens stacked. Split only when the ratio matches a 2-screen stack.
             if abs(sw/sh-2/3)<.04 and sh%2==0:
@@ -761,7 +844,7 @@ class App:
                     return max(1,int(a.get_width()*scale)),max(1,int(a.get_height()*scale))
                 layout=self.layout;swap=self.theme['swap_screens']
                 if layout in ('top-only','bottom-only'):
-                    ww,hh=fitted(area.w,area.h);r=pg.Rect(0,0,ww,hh);r.center=area.center;idx=int(layout=='bottom-only')^int(swap);self.blit_scaled((a,b)[idx],r);self.touch_rect=r if idx==1 else None
+                    ww,hh=fitted(area.w,area.h);r=pg.Rect(0,0,ww,hh);r.center=area.center;idx=int(layout=='bottom-only')^int(swap);self.blit_scaled((a,b)[idx],r);self.preset_rects[idx]=r.copy();self.touch_rect=r if idx==1 else None
                 else:
                     if layout=='horizontal':
                         ww,hh=fitted((area.w-gap)//2,area.h);rects=[pg.Rect(area.centerx-ww-gap//2,area.centery-hh//2,ww,hh),pg.Rect(area.centerx+gap//2,area.centery-hh//2,ww,hh)]
@@ -772,7 +855,7 @@ class App:
                         ww,hh=fitted(area.w,(area.h-gap)//2);rects=[pg.Rect(area.centerx-ww//2,area.centery-hh-gap//2,ww,hh),pg.Rect(area.centerx-ww//2,area.centery+gap//2,ww,hh)]
                     if swap:rects.reverse()
                     for source,r in zip((a,b),rects):self.blit_scaled(source,r)
-                    self.touch_rect=rects[1]
+                    self.touch_rect=rects[1];self.preset_rects={i:r.copy() for i,r in enumerate(rects)}
             else:
                 scale=min(area.w/sw,area.h/sh)
                 if self.theme['integer_scale'] and scale>=1:scale=int(scale)
@@ -780,7 +863,7 @@ class App:
         else:
             ww=max(1,min(area.w,int(area.h*.65)));hh=max(1,min(int(ww*.75),(area.h-gap)//2));ww=max(1,int(hh*4/3))
             for i,label in enumerate(('TOP DISPLAY','TOUCH DISPLAY')):
-                r=pg.Rect(area.centerx-ww//2,area.centery-hh-gap//2+i*(hh+gap),ww,hh);pg.draw.rect(self.screen,self.theme['panel'],r,border_radius=p(5));t=self.font.render(label,True,self.theme['muted_color']);self.screen.blit(t,t.get_rect(center=r.center))
+                r=pg.Rect(area.centerx-ww//2,area.centery-hh-gap//2+i*(hh+gap),ww,hh);self.preset_rects[i]=r.copy();pg.draw.rect(self.screen,self.theme['panel'],r,border_radius=p(5));t=self.font.render(label,True,self.theme['muted_color']);self.screen.blit(t,t.get_rect(center=r.center))
         if self.theme['show_status']:
             pg.draw.line(self.screen,self.theme['panel'],(p(18),H-p(49)),(W-p(18),H-p(49)),p(1));status=self.notice if time.monotonic()<self.notice_until or not self.core else f'{self.rom.name} | {"Paused" if self.paused else "Running"} | {self.multiplier():g}× | {"Muted" if self.sound and self.sound.silent else "Audio"} | Slot {self.theme["state_slot"]}'
             limit=max(1,W-p(36))
@@ -788,6 +871,7 @@ class App:
                 while status and self.small.size(status+'…')[0]>limit:status=status[:-1]
                 status+='…'
             self.text(status,(p(18),H-p(40)),self.small);self.text('Settings: '+self.theme['hotkeys']['Settings'].upper()+'   |   Changes saved automatically',(p(18),H-p(21)),self.small,'muted_color')
+        if self.layout_edit:self.draw_layout_editor()
         if self.speed_popup:self.draw_speed_popup()
         pg.display.flip()
     def speed_geometry(self):
@@ -933,8 +1017,9 @@ class App:
             for e in events:
                 if not self.running:break
                 if e.type==pg.QUIT:self.running=False
+                elif self.layout_event(e):continue
                 elif self.speed_event(e):continue
-                elif e.type in (pg.VIDEORESIZE,pg.WINDOWRESIZED,pg.WINDOWSIZECHANGED):self.remember_window_size()
+                elif e.type in (pg.VIDEORESIZE,pg.WINDOWRESIZED,pg.WINDOWSIZECHANGED,pg.WINDOWMOVED):self.remember_window_size()
                 elif e.type==pg.DROPFILE:self.load(e.file)
                 elif e.type==pg.KEYDOWN:
                     self.dispatch_hotkeys(e.key,e.mod)
@@ -950,6 +1035,7 @@ class App:
                         if r.collidepoint(e.pos):
                             if e.button==1:self.action(name)
                             elif name=='Speed':self.speed_popup=True;self.speed_edit=None;self.speed_drag=False
+                            elif name=='Layout':self.begin_layout_edit()
                             break
             if not self.running:break
             if self.window_save_due is not None and time.monotonic()>=self.window_save_due:self.remember_window_size()
@@ -960,11 +1046,14 @@ class App:
                 if now-self.next_frame>.15:self.next_frame=now
                 steps=0
                 while time.monotonic()>=self.next_frame and steps<max(4,int(self.multiplier())+1) and (steps==0 or time.monotonic()-now<.008):
-                    keys=pg.key.get_pressed();focused=pg.key.get_focused();self.core.buttons={v for k,values in self.keymap.items() if focused and not self.speed_popup and keys[k] for v in values}
-                    if focused:self.core.buttons.update(self.controller_input())
+                    keys=pg.key.get_pressed();focused=pg.key.get_focused();self.core.buttons={v for k,values in self.keymap.items() if focused and not self.speed_popup and not self.layout_edit and keys[k] for v in values}
+                    if focused and not self.layout_edit:self.core.buttons.update(self.controller_input())
                     # libretro pointer coordinates span the whole stacked core framebuffer, not just the bottom screen.
-                    r=self.touch_rect;mx,my=pg.mouse.get_pos();down=pg.mouse.get_pressed()[0] and focused and not self.speed_popup and not self.speed_mouse_block
-                    if r and r.w>1 and r.h>1 and r.collidepoint(mx,my) and down:
+                    r=self.touch_rect;mx,my=pg.mouse.get_pos();down=pg.mouse.get_pressed()[0] and focused and not self.speed_popup and not self.speed_mouse_block and not self.layout_edit and not self.layout_mouse_block
+                    if down and self.layout=='custom' and len(self.custom_geometry)==2:
+                        uv=layout_uv(self.custom_geometry[1],(mx,my))
+                        self.core.touch=(int(uv[0]*65534-32767),int((.5+uv[1]*.5)*65534-32767),True) if uv else (0,0,False)
+                    elif r and r.w>1 and r.h>1 and r.collidepoint(mx,my) and down:
                         px=(mx-r.x)/(r.w-1);py=(my-r.y)/(r.h-1)
                         if self.frame and abs(self.frame.get_width()/self.frame.get_height()-2/3)<.04:py=.5+py*.5
                         self.core.touch=(int(px*65534-32767),int(py*65534-32767),True)
