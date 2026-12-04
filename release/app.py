@@ -398,20 +398,36 @@ class App:
         except Exception as e:self.msg(e)
     def text(self,text,pos,font=None,color='text'):
         self.screen.blit((font or self.font).render(str(text),True,self.theme[color]),pos)
+    def button_label(self,name):
+        return {'Pause':'Resume' if self.paused else 'Pause','Speed':f'{self.multiplier():g}× speed'}.get(name,name)
+    def button_width(self,name):
+        return self.small.size(self.button_label(name))[0]+self.px(22)
+    def toolbar_rows(self,width):
+        # Measure before drawing so every wrapped row is centered independently.
+        names=('Open','Pause','Reset','Layout','Fullscreen','Speed','Save state','Load state','Settings')
+        gap=self.px(6);available=max(1,width-self.px(36))
+        rows=[];row=[];total=0
+        for name in names:
+            w=self.button_width(name)
+            if row and total+gap+w>available:
+                rows.append((row,total));row=[];total=0
+            total+=w+(gap if row else 0);row.append((name,w))
+        if row:rows.append((row,total))
+        return rows
     def button(self,name,x,y):
-        label={'Pause':'Resume' if self.paused else 'Pause','Speed':f'{self.multiplier():g}× speed'}.get(name,name)
-        p=self.px;w=self.small.size(label)[0]+p(22);r=pg.Rect(x,y,w,p(31));pg.draw.rect(self.screen,self.theme['panel'],r,border_radius=p(6))
+        label=self.button_label(name)
+        p=self.px;w=self.button_width(name);r=pg.Rect(x,y,w,p(31));pg.draw.rect(self.screen,self.theme['panel'],r,border_radius=p(6))
         if r.collidepoint(pg.mouse.get_pos()):pg.draw.rect(self.screen,self.theme['accent'],r,p(1),border_radius=p(6))
         self.text(label,(x+p(11),y+(r.h-self.small.get_height())//2),self.small);self.rects.append((r,name));return w
     def draw(self):
         self.refresh_ui();p=self.px
         W,H=self.screen.get_size();self.screen.fill(self.theme['background']);self.rects=[];self.touch_rect=None
         self.text(self.theme['title'],(p(18),p(12)),self.large);self.text(self.theme['subtitle'],(p(18),p(44)),self.small,'muted_color')
-        x,y=p(18),p(70)
-        for name in ['Open','Pause','Reset','Layout','Fullscreen','Speed','Save state','Load state','Settings']:
-            label={'Pause':'Resume' if self.paused else 'Pause','Speed':f'{self.multiplier():g}× speed'}.get(name,name)
-            if x>p(18) and x+self.small.size(label)[0]+p(40)>W:x=p(18);y+=p(36)
-            x+=self.button(name,x,y)+p(6)
+        y=p(70)
+        for index,(row,total) in enumerate(self.toolbar_rows(W)):
+            y=p(70)+index*p(36);x=(W-total)//2
+            for name,w in row:
+                self.button(name,x,y);x+=w+p(6)
         area=pg.Rect(p(18),y+p(45),max(1,W-p(36)),max(1,H-y-p(100 if self.theme['show_status'] else 55)));gap=min(max(0,p(int(self.theme['screen_gap']))),max(0,min(area.w,area.h)-2))
         if self.frame:
             src=self.frame;sw,sh=src.get_size()
