@@ -63,7 +63,17 @@ class Audio:
 
 class App:
     def __init__(self):
+        if sys.platform=='win32':
+            try:
+                import ctypes
+                ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID('ProjectNDS.Emulator')
+            except Exception:pass
         pg.display.init();pg.font.init();self.read_theme()
+        # Preserve the optional Poké Ball icon from the earlier manual setup.
+        try:
+            icon_path=ROOT/'pokeball_128.png'
+            if icon_path.is_file():pg.display.set_icon(pg.image.load(str(icon_path)))
+        except (OSError,pg.error):pass
         desktops=pg.display.get_desktop_sizes();dw,dh=desktops[0] if desktops else (1920,1080)
         if not self.theme.get('hidpi_initialized'):
             # Migrate only the old default window size, never a custom size.
@@ -104,14 +114,22 @@ class App:
     def read_theme(self):
         self.theme=read_config(ROOT);self.rebind()
     def rebind(self):
-        self.keymap={pg.key.key_code(k):IDS[a] for a,k in self.theme['keys'].items() if a in IDS};self.hotkeys={pg.key.key_code(k):a for a,k in self.theme['hotkeys'].items()}
+        # Each physical key can map to several DS buttons and shortcuts.
+        self.keymap={};self.hotkeys={}
+        for name,key in self.theme['keys'].items():
+            if name in IDS:self.keymap.setdefault(pg.key.key_code(key),set()).add(IDS[name])
+        for name,key in self.theme['hotkeys'].items():
+            self.hotkeys.setdefault(pg.key.key_code(key),[]).append(name)
     def apply_binding(self,group,name,key):
-        if group!='pad_buttons':
-            code=pg.key.key_code(key)
-            for g in ('keys','hotkeys'):
-                for n,k in self.theme[g].items():
-                    if (g,n)!=(group,name) and pg.key.key_code(k)==code:raise ValueError(f'Key already assigned to {n}')
+        if group!='pad_buttons':pg.key.key_code(key)  # validate before changing config
         self.theme[group][name]=key;self.rebind();save_config(ROOT,self.theme)
+    def dispatch_hotkeys(self,key):
+        # Snapshot the list: a shortcut may reload the configuration.
+        # Save runs before Load when both share a key, explicitly and predictably.
+        actions=list(self.hotkeys.get(key,()))
+        if 'Save state' in actions and 'Load state' in actions:
+            actions.remove('Save state');actions.insert(actions.index('Load state'),'Save state')
+        for name in actions:self.action(name)
     def apply_setting(self,key,value):
         self.theme[key]=value
         if key=='layout':self.layout=value
@@ -258,8 +276,7 @@ class App:
                 if e.type==pg.QUIT:self.running=False
                 elif e.type==pg.DROPFILE:self.load(e.file)
                 elif e.type==pg.KEYDOWN:
-                    name=self.hotkeys.get(e.key)
-                    if name:self.action(name)
+                    self.dispatch_hotkeys(e.key)
                 elif e.type==pg.WINDOWFOCUSLOST:
                     if self.sound and self.theme['mute_unfocused']:self.sound.set_silent(True)
                     if self.core:self.core.buttons.clear();self.core.touch=(0,0,False)
@@ -274,7 +291,7 @@ class App:
                 if now-self.next_frame>.15:self.next_frame=now
                 steps=0
                 while now>=self.next_frame and steps<12:
-                    keys=pg.key.get_pressed();focused=pg.key.get_focused();self.core.buttons={v for k,v in self.keymap.items() if focused and keys[k]}
+                    keys=pg.key.get_pressed();focused=pg.key.get_focused();self.core.buttons={v for k,values in self.keymap.items() if focused and keys[k] for v in values}
                     if focused:self.core.buttons.update(self.controller_input())
                     # libretro pointer coordinates span the whole stacked core framebuffer, not just the bottom screen.
                     r=self.touch_rect;mx,my=pg.mouse.get_pos();down=pg.mouse.get_pressed()[0] and focused
