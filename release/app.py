@@ -177,6 +177,28 @@ def pixels(frame):
         rgb=np.stack((r*255//31,g*255//(63 if fmt==2 else 31),b*255//31),axis=-1).astype(np.uint8)
     return pg.image.frombytes(rgb.tobytes(),(w,h),'RGB')
 
+def scale_game_surface(source,size,mode):
+    """Sharp scaling: equal-sized integer pixels, then a filtered fractional pass."""
+    sw,sh=source.get_size();w,h=size
+    if (sw,sh)==size:return source
+    if mode=='nearest':return pg.transform.scale(source,size)
+    if mode=='linear':return pg.transform.smoothscale(source,size)
+    # Exact integer multiples never need interpolation.
+    if w%sw==0 and h%sh==0:return pg.transform.scale(source,size)
+    factor=max(1,min(w//sw,h//sh))
+    if factor>1:source=pg.transform.scale(source,(sw*factor,sh*factor))
+    return pg.transform.smoothscale(source,size)
+
+def render_game_surface(source,size,mode,angle=0):
+    rendered=scale_game_surface(source,size,mode)
+    angle=angle%360
+    if angle==0:return rendered
+    rendered=rendered.convert_alpha()
+    # Right-angle rotations are lossless. For oblique angles, use filtered
+    # rotation rather than a second nearest-neighbor sampling pass.
+    if angle%90==0:return pg.transform.rotate(rendered,angle)
+    return pg.transform.rotozoom(rendered,angle,1.)
+
 class Audio:
     # Use complete SDL mixer blocks: a 546-frame (~1/60 s) Sound can
     # otherwise finish partway through a 512-frame device callback.
@@ -939,14 +961,12 @@ class App:
                     key=('custom',i,size,round(angle,3),mode)
                     rendered=self.scaled_cache.get(key)
                     if rendered is None:
-                        fn=pg.transform.smoothscale if mode=='linear' else pg.transform.scale
-                        rendered=fn(source,size)
-                        if angle%360:rendered=pg.transform.rotate(rendered.convert_alpha(),angle)
+                        rendered=render_game_surface(source,size,mode,angle)
                         if len(self.scaled_cache)>=8:self.scaled_cache.clear()
                         self.scaled_cache[key]=rendered
                 else:
                     rendered=pg.Surface(size);rendered.fill(self.theme['panel'])
-                    if angle%360:rendered=pg.transform.rotate(rendered.convert_alpha(),angle)
+                    if angle%360:rendered=render_game_surface(rendered,size,'sharp',angle)
                 self.screen.blit(rendered,rendered.get_rect(center=(round(cx),round(cy))))
         finally:self.screen.set_clip(old_clip)
     def layout_handles(self,geometry):
@@ -1131,7 +1151,7 @@ class App:
         scaled=self.scaled_cache.get(key)
         if scaled is None:
             if len(self.scaled_cache)>=8:self.scaled_cache.clear()
-            fn=pg.transform.smoothscale if mode=='linear' else pg.transform.scale;scaled=fn(s,r.size);self.scaled_cache[key]=scaled
+            scaled=scale_game_surface(s,r.size,mode);self.scaled_cache[key]=scaled
         self.screen.blit(scaled,r)
     def focus_on_launch(self):
         # One activation attempt after both SDL and the hidden Tk root exist.
